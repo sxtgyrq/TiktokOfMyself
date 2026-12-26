@@ -1,0 +1,24 @@
+name: Windows
+on:
+  push:
+    paths: ['Desktop/**', 'Web/**', 'Tests/**', 'Server/**', 'Directory.Build.props', 'publish.ps1', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '9.0.x'
+      - run: dotnet run --project Tests -c Release
+      - run: ./publish.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: TiktokOfMyself-Windows-x64
+          path: dist/TiktokOfMyself.exe
+          if-no-files-found: error
+          retention-days: 14

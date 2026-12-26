@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>TiktokOfMyself</AssemblyName>
+    <RootNamespace>Myself.Desktop</RootNamespace>
+    <ApplicationIcon>App.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="App.ico" />
+    <ProjectReference Include="../Server/Server.csproj" />
+    <PackageReference Include="QRCoder" Version="1.10.0" />
+  </ItemGroup>
+</Project>
