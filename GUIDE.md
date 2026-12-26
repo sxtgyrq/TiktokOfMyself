@@ -14,7 +14,7 @@
 
 ## 连接视频库
 
-1. 在 Windows 上打开「独映」快捷方式或 `dist\TiktokOfMyself.exe`。首次使用可从 [Windows 构建记录](https://github.com/sxtgyrq/TiktokOfMyself/actions/workflows/windows.yml) 下载并解压 `TiktokOfMyself-Windows-x64`。
+1. 首次使用可[直接下载 Windows x64 电脑端 v1.0.0](https://github.com/sxtgyrq/TiktokOfMyself/releases/download/windows-v1.0.0/TiktokOfMyself.exe)。程序未做 Windows 代码签名，可按[发布说明](https://github.com/sxtgyrq/TiktokOfMyself/releases/tag/windows-v1.0.0)核对 SHA-256，再打开 `TiktokOfMyself.exe`。已安装的用户可以直接打开「独映」快捷方式。
 2. 让电脑和手机连接同一可信 Wi-Fi。在电脑端选手机能访问的局域网地址，点「选择文件夹」。看到「共享中」后，检查扫描到的视频数量。
 3. 打开 iPhone 上的「独映」，点「扫描电脑二维码」，按提示允许相机和本地网络访问。用系统相机扫码会进入 Safari 版。
 4. 上下滑动切换视频，轻点暂停或继续，双击收藏。右侧可以静音、切换画面比例和隐藏视频。点左上角图标查看视频库。

@@ -2,6 +2,8 @@
 
 在 iPhone 上上下滑动，浏览自己电脑里的视频。Windows 端负责读取文件和生成推荐。iPhone 端用 SwiftUI 和 AVPlayer 原生播放，支持 iOS 17 及以上版本。
 
+**[下载 Windows x64 电脑端 v1.0.0（EXE）](https://github.com/sxtgyrq/TiktokOfMyself/releases/download/windows-v1.0.0/TiktokOfMyself.exe)** · [发布说明与 SHA-256 校验值](https://github.com/sxtgyrq/TiktokOfMyself/releases/tag/windows-v1.0.0)
+
 **[制作、安装与排错指南](GUIDE.md)** · 软件清单、GitHub 云编译、Sideloadly 真机安装、推荐算法和常见问题。
 
 <img src="docs/iphone.png" alt="独映原生 App 在 iPhone 模拟器上的配对页面" width="240">
@@ -14,7 +16,7 @@
 
 ## 连接电脑
 
-1. 从 [Windows 云构建](https://github.com/sxtgyrq/TiktokOfMyself/actions/workflows/windows.yml) 下载并解压 `TiktokOfMyself-Windows-x64`，打开 `TiktokOfMyself.exe`。
+1. 下载上方的 Windows x64 电脑端，直接打开 `TiktokOfMyself.exe`。程序已内置 .NET 运行环境。
 2. 电脑和手机连接同一个可信局域网。电脑端选择手机能访问的网络地址，再点击 **选择文件夹**。独映会扫描其中及子目录里的 MP4、MOV、M4V，每隔 30 秒更新一次。文件采用原始编码传输，播放能力取决于 iPhone 的解码支持。
 3. **在独映 App 内**点击 **扫描电脑二维码**，按提示允许相机和局域网访问。也可以粘贴电脑端的配对链接。用系统相机扫码会打开 Safari 版。
 4. 使用时保持电脑端运行。停止共享、关闭窗口或更换目录后，原配对链接失效。下次打开 App 如果显示配对页，扫描电脑上当前的二维码即可。
