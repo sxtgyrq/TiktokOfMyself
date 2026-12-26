@@ -13,6 +13,7 @@ struct Video: Decodable {
 struct FeedPage: Decodable {
     let items: [Video]
     let total, libraryCount, hiddenCount, likedCount: Int
+    var visibleCount: Int { libraryCount - hiddenCount }
 }
 
 struct Event: Encodable {
@@ -111,6 +112,14 @@ final class Feed: ObservableObject {
     private var revision = 0
 
     init(api: LibraryAPI) { self.api = api }
+
+    // An empty page can also mean a filter returned no results or a request failed.
+    var allHiddenCount: Int? {
+        guard !loading, error == nil, entries.isEmpty, query.isEmpty,
+              mode == .mix || mode == .latest, let stats,
+              stats.hiddenCount > 0, stats.visibleCount == 0 else { return nil }
+        return stats.hiddenCount
+    }
 
     func reset(_ category: Category, search: String = "") async {
         revision += 1

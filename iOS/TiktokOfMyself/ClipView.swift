@@ -30,6 +30,7 @@ struct ClipView: View {
     @State private var failed = false
     @State private var scrubbing = false
     @State private var burst = false
+    @State private var confirmLastHide = false
     @State private var cursor = 0.0
     @State private var duration = 0.0
     @State private var watched = 0.0
@@ -126,10 +127,28 @@ struct ClipView: View {
             }
             icon(crop ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                  crop ? "适应" : "铺满") { crop.toggle() }
-            icon(video.hidden ? "eye" : "eye.slash", video.hidden ? "恢复" : "隐藏") {
-                Task { await feed.change(video, hide: true) }
+            Button {
+                if !video.hidden && feed.stats?.visibleCount == 1 { confirmLastHide = true }
+                else { toggleHidden() }
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: video.hidden ? "eye" : "eye.slash").font(.title2)
+                    Text(video.hidden ? "恢复" : "隐藏").font(.caption.bold())
+                }.frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(feed.saving)
+            .confirmationDialog("隐藏最后一个可见视频？", isPresented: $confirmLastHide,
+                                titleVisibility: .visible) {
+                Button("隐藏", role: .destructive) { toggleHidden() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("「推荐」和「最新」里将没有视频。你可以随时从「已隐藏」恢复。")
             }
         }
+    }
+
+    private func toggleHidden() {
+        Task { await feed.change(video, hide: true) }
     }
 
     private func icon(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {

@@ -54,6 +54,24 @@ try
           "Hide removes video from normal and favorites feeds");
     Check(library.Record(new(id, "hide", false)) && library.Feed(new()).Total == 3 && File.Exists(first),
           "Restore without touching original media");
+    var solo = Directory.CreateDirectory(Path.Combine(temp, "solo")).FullName;
+    var only = Path.Combine(solo, "only.mp4");
+    File.WriteAllBytes(only, bytes);
+    var single = new Library(solo, data);
+    single.Scan();
+    var onlyId = single.Feed(new()).Items.Single().Id;
+    Check(single.Record(new(onlyId, "hide", true)), "Hide the last visible video");
+    var reopened = new Library(solo, data);
+    reopened.Scan();
+    Check(new[] { "mix", "latest" }.All(mode => reopened.Feed(new(mode)) is
+            { Total: 0, Items.Length: 0, LibraryCount: 1, HiddenCount: 1 })
+          && reopened.Feed(new("hidden")).Items.Single().Id == onlyId,
+          "Distinguish a hidden-only library from an empty folder after restart");
+    Check(reopened.Record(new(onlyId, "hide", false))
+          && reopened.Feed(new()).Items.Single().Id == onlyId
+          && reopened.Feed(new("latest")).Items.Single().Id == onlyId
+          && reopened.Feed(new("hidden")).Total == 0 && File.ReadAllBytes(only).SequenceEqual(bytes),
+          "Restoring the only video repopulates both feeds without changing the file");
     var now = DateTimeOffset.UtcNow;
     var shortView = Recommender.Watch(new(), 1, 20, now);
     var finished = Recommender.Watch(new(), 19, 20, now);

@@ -11,6 +11,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+      - name: Test empty and hidden library states
+        run: |
+          xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/LibraryAPI.swift \
+            iOS/Tests/FeedStateTests.swift -o "$RUNNER_TEMP/check-feed"
+          "$RUNNER_TEMP/check-feed"
       - name: Build and verify the unsigned iPhone IPA
         run: |
           set -euo pipefail
