@@ -28,6 +28,7 @@ struct ClipView: View {
     @State private var player = AVPlayer()
     @State private var paused = false
     @State private var failed = false
+    @State private var audioUnavailable = false
     @State private var scrubbing = false
     @State private var burst = false
     @State private var confirmLastHide = false
@@ -47,7 +48,7 @@ struct ClipView: View {
                 .onTapGesture(count: 2) { favorite() }
                 .onTapGesture {
                     paused.toggle()
-                    if paused { player.pause() } else if active { player.play() }
+                    if paused { player.pause() } else { play() }
                 }
             if failed {
                 VStack(spacing: 12) {
@@ -64,6 +65,10 @@ struct ClipView: View {
             }
             VStack(spacing: 7) {
                 Spacer()
+                if audioUnavailable && !muted && !failed && !paused {
+                    Button("声音暂不可用，点此重试") { updateSound() }
+                        .font(.footnote).padding(10).background(.ultraThinMaterial, in: Capsule())
+                }
                 HStack(alignment: .bottom, spacing: 12) {
                     metadata
                     Spacer(minLength: 0)
@@ -77,7 +82,7 @@ struct ClipView: View {
                             previous = cursor
                             player.seek(to: CMTime(seconds: cursor, preferredTimescale: 600),
                                         toleranceBefore: .zero, toleranceAfter: .zero)
-                            if active && !paused { player.play() }
+                            play()
                         }
                     }.controlSize(.mini).accessibilityLabel("播放进度")
                 }
@@ -88,10 +93,10 @@ struct ClipView: View {
         .onChange(of: active, initial: true) { _, on in
             if on {
                 if player.currentItem == nil { load() }
-                else if !paused { player.play() }
+                else { play() }
             } else { stop() }
         }
-        .onChange(of: muted) { _, value in player.isMuted = value }
+        .onChange(of: muted) { _, _ in updateSound() }
         .onDisappear { stop(); player.replaceCurrentItem(with: nil) }
         .onReceive(timer) { _ in updateTime() }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
@@ -173,9 +178,36 @@ struct ClipView: View {
         previous = 0
         cursor = 0
         duration = 0
-        player.isMuted = muted
         player.replaceCurrentItem(with: AVPlayerItem(url: feed.api.stream(video)))
-        if active { player.play() }
+        play()
+    }
+
+    private func play() {
+        guard active, !paused, !scrubbing else { return }
+        updateSound()
+        player.play()
+    }
+
+    private func updateSound() {
+        // Only the foreground clip may activate the shared iOS audio session.
+        guard active, !paused, !scrubbing, !muted else {
+            player.isMuted = true
+            audioUnavailable = false
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback || session.mode != .moviePlayback {
+                try session.setCategory(.playback, mode: .moviePlayback)
+            }
+            try session.setActive(true)
+            player.isMuted = false
+            audioUnavailable = false
+        } catch {
+            // Keep the picture running during audio interruptions without changing the user's mute choice.
+            player.isMuted = true
+            audioUnavailable = true
+        }
     }
 
     private func updateTime() {
