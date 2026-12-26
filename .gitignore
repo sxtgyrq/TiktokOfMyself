@@ -1,0 +1,27 @@
+# Machine-only data, builds and tests
+.local/
+dist/
+**/bin/
+**/obj/
+.vs/
+*.user
+.DS_Store
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcarchive
+*.ipa
+*.p12
+*.mobileprovision
+*.env
+*.log
+*history*.json
+*preferences*.json
+*.db*
+[Vv]ideos/
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[mM]4[vV]
+*.mkv
+*.webm
+*.avi

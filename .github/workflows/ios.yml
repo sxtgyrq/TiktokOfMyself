@@ -1,0 +1,19 @@
+name: iOS
+on:
+  push:
+    paths: ['iOS/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iPhone Simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project iOS/TiktokOfMyself.xcodeproj -scheme TiktokOfMyself \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
