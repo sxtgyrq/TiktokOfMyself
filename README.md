@@ -2,12 +2,14 @@
 
 在 iPhone 上上下滑动，浏览自己电脑里的视频。Windows 端负责读取文件和生成推荐。iPhone 端用 SwiftUI 和 AVPlayer 原生播放，支持 iOS 17 及以上版本。
 
+**[制作、安装与排错指南](GUIDE.md)** · 软件清单、GitHub 云编译、Sideloadly 真机安装、推荐算法和常见问题。
+
 <img src="docs/iphone.png" alt="独映原生 App 在 iPhone 模拟器上的配对页面" width="240">
 
 ## 安装原生 App
 
 1. 打开 [iOS 云构建](https://github.com/sxtgyrq/TiktokOfMyself/actions/workflows/ios.yml)，进入一次成功的运行，下载 `TiktokOfMyself-unsigned-ipa` 并解压。得到的 `TiktokOfMyself-unsigned.ipa` 是未签名的 iPhone 真机包。构建产物保留 14 天，到期后可用 **Run workflow** 重新生成。
-2. 在 Windows 上用 USB 连接自己的 iPhone，确认电脑受信任。打开 iLoader，选中手机并自行完成 Apple 账户登录。点击 **导入 IPA**，选择解压得到的文件，按提示签名和安装。请勿将密码、验证码、证书或设备配对文件提交到仓库。
+2. 在 Windows 上用 USB 连接自己的 iPhone，确认电脑受信任。打开 Sideloadly，在 **iDevice** 栏核对手机，点击左侧 IPA 图标选入解压后的文件，核对 Apple 账号后点 **Start**。若已使用 iLoader，也可通过 **导入 IPA** 签名安装。请勿将密码、验证码、证书或设备配对文件提交到仓库。
 3. 在 iPhone 主屏幕上打开 **独映**。如果已有 Mac 开发环境，也可以用 Xcode 打开 [原生项目](iOS/TiktokOfMyself.xcodeproj)，选择自己的签名团队和 iPhone 后运行。
 
 ## 连接电脑
