@@ -10,7 +10,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Build and verify the unsigned iPhone IPA
         run: |
           set -euo pipefail
@@ -20,11 +20,11 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/TiktokOfMyself.app Payload/
           plutil -lint Payload/TiktokOfMyself.app/Info.plist
-          lipo -verify_arch arm64 Payload/TiktokOfMyself.app/TiktokOfMyself
+          lipo Payload/TiktokOfMyself.app/TiktokOfMyself -verify_arch arm64
           ditto -c -k --keepParent Payload TiktokOfMyself-unsigned.ipa
           unzip -tq TiktokOfMyself-unsigned.ipa
           shasum -a 256 TiktokOfMyself-unsigned.ipa
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: TiktokOfMyself-unsigned-ipa
           path: TiktokOfMyself-unsigned.ipa
@@ -44,7 +44,7 @@ jobs:
           sleep 5
           xcrun simctl io "$device" screenshot pairing.png
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: iPhone-screenshot
           path: pairing.png
