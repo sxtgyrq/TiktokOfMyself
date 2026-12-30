@@ -37,6 +37,22 @@ struct DiagramView: View {
     @State private var requestedHours: Int?
     @State private var retry = 0
     @State private var qr: UIImage?
+    @State private var alerts: DiagramAlertSnapshot?
+    @State private var alertsUnavailable = false
+    @State private var showingAlerts = false
+    @State private var selectedRule: String?
+    @State private var showTrace = true
+    @State private var replay = 0
+    @State private var focusGeneration = 0
+    @State private var savedView: (filters: DiagramFilters, viewport: DiagramTimeline.Viewport)?
+
+    private var enabled: [DiagramAlertRule] { alerts?.rules.filter(\.enabled) ?? [] }
+    private var active: DiagramAlertRule? { enabled.first { $0.id == selectedRule } ?? enabled.first }
+    private var result: DiagramAlertResult? { alerts?.results.first { $0.id == active?.id } }
+    private var traces: [Int: DiagramAlertTrace] {
+        guard showTrace, !alertsUnavailable, alerts?.error == nil, let result else { return [:] }
+        return Dictionary(uniqueKeysWithValues: result.traces.map { ($0.minutes, $0) })
+    }
 
     var body: some View {
         GeometryReader { area in
@@ -47,8 +63,17 @@ struct DiagramView: View {
                 VStack(spacing: 0) {
                     DiagramControls(timeline: $timeline, filters: $filters, folded: $folded,
                                     requested: $requestedHours, wide: wide, short: short,
-                                    clock: clock, close: close, share: { sharing = true })
+                                    clock: clock, close: close, share: { sharing = true },
+                                    alertActive: !enabled.isEmpty && !alertsUnavailable && alerts?.muted == false,
+                                    showAlerts: { showingAlerts = true })
                     Divider().overlay(DiagramStyle.border)
+                    if !folded, let active, let result, timeline.latest != nil, alerts?.error == nil {
+                        DiagramTraceBar(rules: enabled, current: active, result: result,
+                                        focused: savedView != nil, offline: alertsUnavailable,
+                                        wide: wide, visible: $showTrace, choose: select,
+                                        play: replayTrace, focus: toggleFocus)
+                        Divider().overlay(DiagramStyle.border)
+                    }
                     if timeline.latest != nil {
                         plots
                     } else {
@@ -68,12 +93,21 @@ struct DiagramView: View {
         .tint(DiagramStyle.blue)
         .onAppear { qr = makeQR() }
         .sheet(isPresented: $sharing) { sharePanel }
+        .sheet(isPresented: $showingAlerts) {
+            DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now) { rule in
+                showingAlerts = false
+                focusRule(rule)
+            }
+        }
         .alert("时间范围更新失败", isPresented: Binding(get: { rangeProblem != nil },
                   set: { if !$0 { rangeProblem = nil } })) {
             Button("好") { rangeProblem = nil }
         } message: { Text(rangeProblem ?? "") }
         .task(id: phase == .active ? retry : -1) {
             if phase == .active { await poll() }
+        }
+        .task(id: phase == .active && timeline.latest != nil) {
+            if phase == .active && timeline.latest != nil { await pollAlerts() }
         }
         .task(id: requestedHours) {
             guard let hours = requestedHours else { return }
@@ -97,6 +131,7 @@ struct DiagramView: View {
                 let data = try await api.snapshot()
                 try Task.checkCancellation()
                 timeline.update(data)
+                api.rememberIfValid(data)
                 received = Date()
                 problem = nil
             } catch {
@@ -108,6 +143,86 @@ struct DiagramView: View {
         }
     }
 
+    // Rule refreshes are read-only. An older host without /alerts can still show its chart.
+    @MainActor private func pollAlerts() async {
+        while !Task.isCancelled {
+            do {
+                let next = try await api.alerts()
+                try Task.checkCancellation()
+                let old = active
+                let revised = alerts?.revision != next.revision
+                if next != alerts { alerts = next }
+                if alertsUnavailable { alertsUnavailable = false }
+                if revised {
+                    if let current = active {
+                        selectedRule = current.id
+                        if savedView != nil && old != current { focusRule(current) }
+                    } else {
+                        selectedRule = nil
+                        restoreView()
+                    }
+                }
+                #if targetEnvironment(simulator)
+                if old == nil, let current = active {
+                    if ProcessInfo.processInfo.arguments.contains("--test-btc-focused") {
+                        focusRule(current)
+                    }
+                    if ProcessInfo.processInfo.arguments.contains("--test-btc-alerts") {
+                        showingAlerts = true
+                    }
+                }
+                #endif
+            } catch {
+                if Task.isCancelled { return }
+                alertsUnavailable = true
+            }
+            do { try await Task.sleep(for: .seconds(alertsUnavailable ? 10 : 4)) }
+            catch { return }
+        }
+    }
+
+    private func select(_ rule: DiagramAlertRule) {
+        selectedRule = rule.id
+        if savedView != nil { focusRule(rule) } else { replayTrace() }
+    }
+
+    private func replayTrace() {
+        guard let active else { return }
+        if filters.selected.isDisjoint(with: active.periods) {
+            focusRule(active)
+        } else {
+            showTrace = true
+            replay += 1
+        }
+    }
+
+    private func toggleFocus() {
+        if savedView != nil { restoreView() }
+        else if let active { focusRule(active) }
+    }
+
+    private func focusRule(_ rule: DiagramAlertRule) {
+        if savedView == nil { savedView = (filters, timeline.viewport) }
+        selectedRule = rule.id
+        filters.selected = Set(rule.periods)
+        filters.expanded = false
+        filters.split = true
+        filters.long = true
+        filters.short = true
+        timeline.focusTrace(minutes: rule.minutes, longestPeriod: rule.periods.max() ?? 60)
+        showTrace = true
+        focusGeneration += 1
+        replay += 1
+    }
+
+    private func restoreView() {
+        guard let prior = savedView else { return }
+        savedView = nil
+        filters = prior.filters
+        timeline.restore(prior.viewport)
+        focusGeneration += 1
+    }
+
     private var clock: DiagramClock {
         DiagramClock(synced: received, server: timeline.latest?.now, offline: problem != nil, compact: folded)
     }
@@ -117,8 +232,9 @@ struct DiagramView: View {
                      end: timeline.visibleEnd, split: filters.split, showL5: filters.long, showS5: filters.short,
                      locked: timeline.locked, toggleLock: { timeline.toggleLock() },
                      focus: { filters.focus($0) }, pan: { timeline.pan(by: $0) }, zoom: timeline.zoom,
-                     cursor: $timeline.cursor, footer: DiagramFooter(data: timeline.latest,
+                     cursor: $timeline.cursor, traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
                          offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor))
+            .id(focusGeneration)
     }
 
     private var waiting: some View {

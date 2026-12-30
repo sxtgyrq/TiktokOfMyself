@@ -8,6 +8,7 @@ struct DiagramTimelineTests {
         zoomAnchors()
         frozenBackfill()
         changedServerWindow()
+        traceFocus()
         print("Diagram navigation, zoom anchors, locked backfill and window changes passed")
     }
 
@@ -24,6 +25,30 @@ struct DiagramTimelineTests {
         let perHour = DiagramPeriods.base.reduce(0) { $0 + 60 / $1 }
         return DiagramSnapshot(now: at(minute).addingTimeInterval(37), hours: hours, status: "ok",
                                errors: [:], expected: perHour * hours, series: [60: points], count: points.count)
+    }
+
+    private static func traceFocus() {
+        var axis = DiagramTimeline()
+        axis.update(snapshot(0))
+        axis.scale(to: 4)
+        axis.seek(to: 0.5)
+        axis.cursor = at(-720)
+        let previous = axis.viewport
+        axis.focusTrace(minutes: 75, longestPeriod: 60)
+        precondition(axis.following && axis.zoom == 9 && axis.cursor == nil)
+        axis.update(snapshot(5))
+        axis.restore(previous)
+        precondition(axis.visibleEnd == at(-540) && axis.cursor == at(-720))
+        precondition(axis.latest?.now == snapshot(5).now)
+        axis.toggleLock()
+        axis.focusTrace(minutes: 59, longestPeriod: 60)
+        precondition(axis.visibleEnd == at(-540) && axis.cursor == at(-720))
+        axis.toggleLock()
+        axis.focusTrace(minutes: 10080, longestPeriod: 60)
+        precondition(axis.zoom == 1 && axis.following)
+        axis.update(snapshot(10, hours: 48))
+        axis.restore(previous)
+        precondition(axis.hours == 48 && axis.zoom == 1 && axis.cursor == nil)
     }
 
     private static func navigation() {

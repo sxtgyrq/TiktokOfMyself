@@ -52,7 +52,7 @@ struct DiagramSnapshot {
                                                                    includingFractionalSeconds: true)
 
     // DiagramRunner.Now() is DateTimeKind.Unspecified in Beijing, regardless of the phone's zone.
-    private static func beijing(_ value: String) throws -> Date {
+    static func beijing(_ value: String) throws -> Date {
         let size = value.utf8.count
         if size != 19 {
             let tail = value.utf8.dropFirst(19)
@@ -122,18 +122,23 @@ struct DiagramAPI {
     #if targetEnvironment(simulator)
     // Only the simulator smoke test can opt into loopback. Never accept it from a QR code.
     static let simulatorFixture = DiagramAPI()
+    static let testReuse = ProcessInfo.processInfo.arguments.contains("--test-btc-reuse")
     private init() { base = URL(string: "http://localhost:26388/")! }
     #endif
 
-    private static let session: URLSession = {
+    static let session = makeSession(request: 8, resource: 12)
+    private static let probeSession = makeSession(request: 3, resource: 3)
+    private static let lastAddress = "btc.lastWorkingDiagram"
+
+    private static func makeSession(request: TimeInterval, resource: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 12
+        config.timeoutIntervalForRequest = request
+        config.timeoutIntervalForResource = resource
         return URLSession(configuration: config, delegate: DiagramNoRedirect(), delegateQueue: nil)
-    }()
+    }
 
     init?(_ link: String) {
         let text = link.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,11 +154,41 @@ struct DiagramAPI {
         self.base = base
     }
 
-    func snapshot() async throws -> DiagramSnapshot {
-        let (data, response) = try await Self.session.data(from: base.appending(path: "data"))
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
+    // Never replace a working address just because another QR code was scanned.
+    func rememberIfValid(_ snapshot: DiagramSnapshot, in defaults: UserDefaults = .standard) {
+        guard snapshot.count > 0, defaults.string(forKey: Self.lastAddress) != base.absoluteString,
+              DiagramAPI(base.absoluteString) != nil else { return }
+        defaults.set(base.absoluteString, forKey: Self.lastAddress)
+    }
+
+    static func previousIfOnline(in defaults: UserDefaults = .standard,
+                                 load: (URLRequest) async throws -> (Data, URLResponse) = {
+                                     try await DiagramAPI.probeSession.data(for: $0)
+                                 }) async -> DiagramAPI? {
+        let saved = defaults.string(forKey: lastAddress).flatMap { DiagramAPI($0) }
+        #if targetEnvironment(simulator)
+        guard let api = testReuse ? simulatorFixture : saved else { return nil }
+        #else
+        guard let api = saved else { return nil }
+        #endif
+        // A different device could be using this IP now. Validate a fresh diagram rather than a ping.
+        let request = URLRequest(url: api.dataURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        guard let (data, response) = try? await load(request),
+              let snapshot = try? api.decode(data, response), snapshot.count > 0 else { return nil }
+        return api
+    }
+
+    private var dataURL: URL { base.appending(path: "data") }
+
+    private func decode(_ data: Data, _ response: URLResponse) throws -> DiagramSnapshot {
+        guard response.url == dataURL, (response as? HTTPURLResponse)?.statusCode == 200,
               response.mimeType == "application/json" else { throw DiagramError.invalidData }
         return try DiagramSnapshot.decode(data)
+    }
+
+    func snapshot() async throws -> DiagramSnapshot {
+        let (data, response) = try await Self.session.data(from: dataURL)
+        return try decode(data, response)
     }
 
     func setHours(_ hours: Int) async throws {

@@ -32,6 +32,8 @@ struct DiagramControls: View {
     let clock: DiagramClock
     let close: () -> Void
     let share: () -> Void
+    let alertActive: Bool
+    let showAlerts: () -> Void
     @State private var editingHours = false
     @State private var custom = ""
     private var activeHours: Int { requested ?? timeline.hours }
@@ -97,16 +99,27 @@ struct DiagramControls: View {
                     if short { clock } else { title }
                     dates
                 }
+                bell
                 fold
                 range
             }
         } else {
-            HStack(spacing: 6) { title; Spacer(minLength: 0); dates; fold }
+            HStack(spacing: 5) { title; Spacer(minLength: 0); dates; bell; fold }
             range
         }
     }
 
     private var title: some View { Text("L5 与 S5 走势").font(.system(size: wide ? 14 : 16, weight: .bold)) }
+
+    private var bell: some View {
+        Button(action: showAlerts) {
+            Image(systemName: "bell").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(DiagramStyle.blue).frame(width: 30, height: 29).diagramBorder()
+                .overlay(alignment: .topTrailing) {
+                    if alertActive { Circle().fill(DiagramStyle.long).frame(width: 6, height: 6) }
+                }
+        }.accessibilityLabel("预警状态")
+    }
 
     private var dates: some View {
         let formatter = DiagramStyle.date
@@ -297,7 +310,7 @@ struct DiagramControls: View {
     }
 }
 
-private extension View {
+extension View {
     func diagramBorder(_ color: Color = DiagramStyle.border) -> some View {
         overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(color, lineWidth: 1) }
             .contentShape(Rectangle())

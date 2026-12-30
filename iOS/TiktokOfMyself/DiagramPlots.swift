@@ -16,10 +16,13 @@ struct DiagramPlots: View {
     let pan: (Double) -> Void
     let zoom: Double
     @Binding var cursor: Date?
+    let traces: [Int: DiagramAlertTrace]
+    let replay: Int
     let footer: DiagramFooter
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var preview: Date?
+    @State private var appearedRows: Set<Int> = []
 
     private var inspect: Date? { cursor ?? (locked ? nil : preview) }
 
@@ -31,20 +34,28 @@ struct DiagramPlots: View {
             let axisHeight: CGFloat = wide ? 34 : 40
             let room = max(0, geo.size.height - (hasAxis ? axisHeight : 0))
             VStack(spacing: 0) {
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
-                        if periods.isEmpty {
-                            Text("请选择要显示的周期").foregroundStyle(DiagramStyle.muted)
-                                .frame(maxWidth: .infinity, minHeight: max(120, room * 0.7))
-                        } else if split {
-                            splitCharts(scale, room: room)
-                        } else {
-                            mergedChart(scale, room: room)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            if periods.isEmpty {
+                                Text("请选择要显示的周期").foregroundStyle(DiagramStyle.muted)
+                                    .frame(maxWidth: .infinity, minHeight: max(120, room * 0.7))
+                            } else if split {
+                                splitCharts(scale, room: room)
+                            } else {
+                                mergedChart(scale, room: room)
+                            }
+                            footer
                         }
-                        footer
+                    }
+                    .id(split ? periods : periods.map { -$0 })
+                    .onChange(of: replay) { _, _ in
+                        // Only an explicit replay may scroll to an off-screen rule.
+                        guard split, appearedRows.isDisjoint(with: traces.keys),
+                              let first = periods.first(where: { traces[$0] != nil }) else { return }
+                        proxy.scrollTo(first, anchor: .center)
                     }
                 }
-                .id(split ? periods : periods.map { -$0 })
                 if hasAxis { axis(scale).frame(height: axisHeight) }
             }
         }
@@ -84,6 +95,9 @@ struct DiagramPlots: View {
                 .background((periods.firstIndex(of: minutes) ?? 0).isMultiple(of: 2)
                             ? DiagramStyle.panel : plotColor(0x101722))
                 .overlay(alignment: .bottom) { plotDivider }
+                .id(minutes)
+                .onAppear { appearedRows.insert(minutes) }
+                .onDisappear { appearedRows.remove(minutes) }
             }
         }
     }
@@ -170,9 +184,22 @@ struct DiagramPlots: View {
 
     private func plot(_ lines: [Int], _ scale: PlotScale) -> some View {
         let marker = inspect
+        let tracks = lines.compactMap { minutes -> PlotTrace? in
+            guard let trace = traces[minutes], trace.start <= scale.end, trace.end >= scale.start else { return nil }
+            let path = trace.path(in: series[minutes] ?? [])
+            guard !path.points.isEmpty || trace.missing == trace.end else { return nil }
+            return PlotTrace(trace: trace, path: path, palette: PlotStyle(minutes, multiple: lines.count > 1))
+        }
         return Canvas { context, size in
             let chart = PlotDrawing(scale: scale, height: size.height, marker: marker)
             chart.paint(&context, series: series, lines: lines, showL5: showL5, showS5: showS5)
+        }
+        .overlay {
+            if !tracks.isEmpty {
+                TraceOverlay(scale: scale, marker: marker, tracks: tracks, replay: replay,
+                             showL5: showL5, showS5: showS5)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
         .overlay {
             if !locked {
@@ -454,6 +481,220 @@ private struct PlotDrawing {
         }
         if let isolated { markSingle(isolated) }
         return path
+    }
+}
+
+// Only the overlay animates. Keep the underlying grid, inspection cursor and
+// gesture recognizers on the original time axis, even while playback is running.
+private struct PlotTrace {
+    static let duration = 3.4
+    static let pulse = 0.85
+    let trace: DiagramAlertTrace
+    let path: DiagramTracePath
+    let palette: PlotStyle
+
+    func sample(at time: Date) -> DiagramPoint? {
+        let points = path.points
+        guard let oldest = points.last, let newest = points.first else { return nil }
+        if time <= oldest.end { return oldest }
+        if time >= newest.end { return newest }
+        // Only the oldest segment can be shorter than one interval.
+        let elapsed = newest.end.timeIntervalSince(time)
+        let i = min(points.count - 2, Int(elapsed / Double(trace.minutes * 60)))
+        let a = points[i], b = points[i + 1]
+        let f = a.end.timeIntervalSince(time) / a.end.timeIntervalSince(b.end)
+        return DiagramPoint(end: time, l5: a.l5 + f * (b.l5 - a.l5), s5: a.s5 + f * (b.s5 - a.s5))
+    }
+}
+
+private struct TraceOverlay: View {
+    let scale: PlotScale
+    let marker: Date?
+    let tracks: [PlotTrace]
+    let replay: Int
+    let showL5, showS5: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // The identity excludes /data's polling clock, cursor and view coordinates.
+    private struct Playback: Equatable {
+        let traces: [DiagramAlertTrace]
+        let replay: Int
+        let reduced: Bool
+    }
+    @State private var previous: Playback?
+    @State private var starts: [Int: Date] = [:]
+    var body: some View {
+        let key = Playback(traces: tracks.map(\.trace), replay: replay, reduced: reduceMotion)
+        let initial: TimeInterval = previous == nil && !reduceMotion ? 0 : .infinity
+        GeometryReader { area in
+            let chart = PlotDrawing(scale: scale, height: area.size.height, marker: marker)
+            // Project once per layout/data update and reveal the paths with a moving clip.
+            let paths = tracks.map { chart.traceCurves($0.path.points) }
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: starts.isEmpty)) { tick in
+                Canvas { context, size in
+                    guard size.height >= 60, scale.length > 40 else { return }
+                    for (i, track) in tracks.enumerated() {
+                        let start = starts[track.trace.minutes]
+                        let elapsed = start.map { max(0, tick.date.timeIntervalSince($0)) } ?? initial
+                        chart.paintTrace(&context, track: track, curves: paths[i], elapsed: elapsed,
+                                         showL5: showL5, showS5: showS5, label: tracks.count == 1)
+                    }
+                }
+            }
+        }
+        .task(id: key) {
+            let now = Date()
+            let manual = previous.map { $0.replay != replay } ?? false
+            var playing: [Int: Date] = [:]
+            if !reduceMotion || manual {
+                for track in tracks where !track.path.points.isEmpty {
+                    let trace = track.trace
+                    if manual || previous?.traces.contains(trace) != true {
+                        playing[trace.minutes] = now
+                    } else {
+                        playing[trace.minutes] = starts[trace.minutes]
+                    }
+                }
+            }
+            previous = key
+            starts = playing
+            guard !playing.isEmpty else { return }
+            do { try await Task.sleep(for: .seconds(PlotTrace.duration + PlotTrace.pulse)) }
+            catch { return }
+            starts = [:] // Pause the display link and keep the final frame.
+        }
+    }
+}
+
+private struct TraceCurves {
+    var long = Path()
+    var short = Path()
+}
+
+private extension PlotDrawing {
+    func traceCurves(_ points: [DiagramPoint]) -> TraceCurves {
+        var curves = TraceCurves()
+        for (i, p) in points.enumerated() {
+            let x = scale.x(p.end)
+            let l = CGPoint(x: x, y: y(p.l5)), s = CGPoint(x: x, y: y(p.s5))
+            if i == 0 {
+                curves.long.move(to: l)
+                curves.short.move(to: s)
+            } else {
+                curves.long.addLine(to: l)
+                curves.short.addLine(to: s)
+            }
+        }
+        return curves
+    }
+
+    func paintTrace(_ context: inout GraphicsContext, track: PlotTrace, curves: TraceCurves,
+                    elapsed: Double, showL5: Bool, showS5: Bool, label: Bool) {
+        let trace = track.trace
+        let span = trace.end.timeIntervalSince(trace.start)
+        let progress = min(1, elapsed / PlotTrace.duration)
+        let time = trace.end.addingTimeInterval(-span * progress)
+        let front = track.sample(at: time)
+        let stop = front?.end ?? trace.end
+        guard stop <= scale.end else { return }
+        let left = scale.x(stop), right = scale.x(trace.end)
+        let moving = stop > (track.path.points.last?.end ?? trace.end)
+        var layer = context
+        let bounds = CGRect(x: scale.left - 1, y: top - 6, width: scale.length + 8, height: bottom - top + 12)
+        layer.clip(to: Path(bounds))
+        if label {
+            let tone = trace.missing == nil ? 0x9cd4ff : 0xffce8b
+            let band = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+            layer.fill(Path(band), with: .color(plotColor(tone).opacity(0.10)))
+            layer.plotRule(right, top, right, bottom, tone, dash: [2, 4])
+            if moving {
+                let beam = CGRect(x: left, y: top, width: min(20, band.width), height: band.height)
+                let glow = Gradient(colors: [plotColor(tone).opacity(0.32), .clear])
+                layer.fill(Path(beam), with: .linearGradient(glow,
+                    startPoint: CGPoint(x: left, y: top), endPoint: CGPoint(x: left + 20, y: top)))
+                layer.plotRule(left, top, left, bottom, 0xeffaff)
+            } else if front != nil {
+                layer.plotRule(left, top, left, bottom, tone, dash: [4, 3])
+            }
+        }
+        if let front {
+            var ink = layer
+            ink.clip(to: Path(CGRect(x: left, y: top - 3, width: right - left, height: bottom - top + 6)))
+            for short in [false, true] where short ? showS5 : showL5 {
+                let color = short ? track.palette.short : track.palette.long
+                let style = StrokeStyle(lineWidth: label ? 2.6 : 2, lineCap: .round, lineJoin: .round,
+                                        dash: short ? [5, 4] : [])
+                ink.stroke(short ? curves.short : curves.long, with: .color(color), style: style)
+                let yy = y(short ? front.s5 : front.l5)
+                if moving {
+                    layer.fill(traceDot(left, yy, 8), with: .color(color.opacity(0.28)))
+                    layer.fill(traceDot(left, yy, 4), with: .color(color))
+                    layer.stroke(traceDot(left, yy, 4), with: .color(.white), lineWidth: 1.3)
+                } else if label {
+                    layer.fill(traceDot(left, yy, 2.7), with: .color(DiagramStyle.panel))
+                    layer.stroke(traceDot(left, yy, 2.7), with: .color(color), lineWidth: 1.6)
+                }
+            }
+        }
+        var firstHit: Date?
+        if showL5 && showS5 {
+            var lastX = CGFloat.infinity
+            var rings = Path(), cores = Path()
+            for hit in track.path.hits {
+                if hit.end < stop || hit.end < scale.start { break }
+                if hit.end > scale.end { continue }
+                let x = scale.x(hit.end), yy = y(hit.l5)
+                guard lastX - x >= 3 else { continue }
+                lastX = x
+                if firstHit == nil { firstHit = hit.end }
+                let age = (elapsed - trace.end.timeIntervalSince(hit.end) / span * PlotTrace.duration) / PlotTrace.pulse
+                if age >= 0 && age < 1 {
+                    let wave = traceDot(x, yy, 7 + 18 * CGFloat(age))
+                    layer.fill(wave, with: .color(plotColor(0xffad3e).opacity(0.2 * (1 - age))))
+                    layer.stroke(wave, with: .color(plotColor(0xffb44f).opacity(1 - age)), lineWidth: 2.3)
+                }
+                rings.addPath(traceDot(x, yy, label ? 5.8 : 4.5))
+                cores.addPath(traceDot(x, yy, 1.9))
+            }
+            layer.fill(rings, with: .color(plotColor(0x36220f)))
+            layer.stroke(rings, with: .color(plotColor(0xffb454)), lineWidth: 2)
+            layer.fill(cores, with: .color(plotColor(0xfff2c9)))
+        }
+        if label { traceBadge(&context, trace: trace, stop: stop, moving: moving, hit: firstHit) }
+    }
+
+    func traceDot(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
+        Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+    }
+
+    func traceBadge(_ context: inout GraphicsContext, trace: DiagramAlertTrace,
+                    stop: Date, moving: Bool, hit: Date?) {
+        let dated = plotStamp(trace.start).prefix(5) != plotStamp(trace.end).prefix(5)
+        func stamp(_ date: Date) -> String {
+            let text = plotStamp(date)
+            return dated ? text : String(text.suffix(5))
+        }
+        let text: String
+        if let missing = trace.missing, !moving {
+            text = (missing == trace.end ? "缺最新 " : "缺数据 ") + stamp(missing)
+        } else if let hit {
+            let prefix = dated ? String(plotStamp(hit).prefix(6)) : ""
+            text = "交点 " + prefix + DiagramStyle.clock.string(from: hit)
+        } else if moving {
+            text = "← " + DiagramStyle.clock.string(from: stop)
+        } else {
+            text = stamp(trace.start) + " ← " + stamp(trace.end)
+        }
+        let amber = hit != nil || trace.missing != nil
+        let caption = Text(verbatim: text).font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .foregroundColor(plotColor(amber ? 0xffd18a : 0xcfeaff))
+        let resolved = context.resolve(caption)
+        let width = min(scale.length, resolved.measure(in: CGSize(width: scale.length, height: 18)).width + 12)
+        let x = min(scale.right - width, max(scale.left, scale.x(hit ?? stop) - width / 2))
+        let overlaps = marker.map { abs(scale.x($0) - x - width / 2) < width / 2 + 60 } ?? false
+        let box = CGRect(x: x, y: overlaps ? bottom - 16 : top - 5, width: width, height: 18)
+        context.fill(Path(roundedRect: box, cornerRadius: 4), with: .color(plotColor(amber ? 0x422f19 : 0x193451)))
+        context.draw(resolved, at: CGPoint(x: box.midX, y: box.midY))
     }
 }
 

@@ -26,6 +26,10 @@ jobs:
             iOS/TiktokOfMyself/DiagramTimeline.swift iOS/Tests/DiagramTimelineTests.swift \
             -o "$RUNNER_TEMP/check-timeline"
           "$RUNNER_TEMP/check-timeline"
+          xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
+            iOS/TiktokOfMyself/DiagramAlerts.swift iOS/Tests/DiagramAlertTests.swift \
+            -o "$RUNNER_TEMP/check-alerts"
+          "$RUNNER_TEMP/check-alerts"
       - name: Build and verify the unsigned iPhone IPA
         run: |
           set -euo pipefail
@@ -73,6 +77,16 @@ jobs:
           sleep 4
           xcrun simctl io "$device" screenshot diagram.png
           grep -q 'Served diagram snapshot' "$log"
+          grep -q 'Served alert rules' "$log"
+          xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
+          for screen in focused alerts; do
+            xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram "--test-btc-$screen"
+            sleep 5
+            xcrun simctl io "$device" screenshot "$screen.png"
+          done
+          xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-reuse
+          sleep 4
+          xcrun simctl io "$device" screenshot reuse.png
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
       - uses: actions/upload-artifact@v6
         if: always() && hashFiles('pairing.png') != ''
@@ -81,4 +95,7 @@ jobs:
           path: |
             pairing.png
             diagram.png
+            focused.png
+            alerts.png
+            reuse.png
           retention-days: 14

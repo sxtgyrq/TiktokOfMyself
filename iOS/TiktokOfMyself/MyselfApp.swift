@@ -62,9 +62,15 @@ struct PairingView: View {
         case video, btc
         var id: String { rawValue }
     }
+    private struct ScanRequest: Equatable {
+        let target: Target
+        var checkPrevious = false
+    }
     var paired: (LibraryAPI) -> Void
     var chart: (DiagramAPI) -> Void
     @State private var link = ""
+    @State private var preparing: ScanRequest?
+    @State private var previous: DiagramAPI?
     @State private var scanning: Target?
     @State private var scanned: (String, Target)?
     @State private var entering: Target?
@@ -77,9 +83,26 @@ struct PairingView: View {
                            center: .topTrailing, startRadius: 0, endRadius: 430).ignoresSafeArea()
             GeometryReader { area in
                 ScrollView {
-                    content.frame(minHeight: area.size.height)
+                    content.frame(minHeight: area.size.height).disabled(preparing != nil)
                 }.scrollBounceBehavior(.basedOnSize)
             }
+        }
+        #if targetEnvironment(simulator)
+        .onAppear {
+            if DiagramAPI.testReuse { preparing = ScanRequest(target: .btc, checkPrevious: true) }
+        }
+        #endif
+        .task(id: preparing) {
+            guard let request = preparing else { return }
+            await prepareScanner(request)
+        }
+        .alert("是否扫描新的 BTC/USDT 地址？", isPresented: Binding(
+            get: { previous != nil }, set: { if !$0 { previous = nil } }
+        ), presenting: previous) { api in
+            Button("否，使用上次地址") { chart(api) }.keyboardShortcut(.defaultAction)
+            Button("是，重新扫码") { preparing = ScanRequest(target: .btc) }
+        } message: { api in
+            Text("上次的图表服务在线，已收到有效数据。\n\(api.base.absoluteString)")
         }
         .sheet(item: $scanning, onDismiss: {
             guard let (value, target) = scanned else { return }
@@ -88,6 +111,7 @@ struct PairingView: View {
         }) { target in
             ZStack(alignment: .bottom) {
                 QRScanner { value in
+                    guard scanning == target else { return }
                     scanned = (value, target)
                     scanning = nil
                 }.ignoresSafeArea()
@@ -120,7 +144,7 @@ struct PairingView: View {
             }
             VStack(spacing: 12) {
                 Button {
-                    if let entering { connect(link, to: entering) } else { Task { await scan(.video) } }
+                    if let entering { connect(link, to: entering) } else { preparing = ScanRequest(target: .video) }
                 } label: {
                     Label(entering == nil ? "扫描电脑二维码" : entering == .btc ? "连接 BTC/USDT" : "连接电脑",
                           systemImage: entering == nil ? "qrcode.viewfinder" : "link")
@@ -128,8 +152,9 @@ struct PairingView: View {
                         .foregroundStyle(Color.ink).background(Color.mintAccent, in: .rect(cornerRadius: 16))
                 }
                 if entering == nil {
-                    Button { Task { await scan(.btc) } } label: {
-                        Label("扫描 BTC/USDT", systemImage: "qrcode.viewfinder")
+                    Button { preparing = ScanRequest(target: .btc, checkPrevious: true) } label: {
+                        Label(preparing?.checkPrevious == true ? "正在检查上次地址…" : "扫描 BTC/USDT",
+                              systemImage: "qrcode.viewfinder")
                             .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 16)
                             .background(Color.mintAccent.opacity(0.09), in: .rect(cornerRadius: 16))
                             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.mintAccent.opacity(0.7)))
@@ -171,10 +196,20 @@ struct PairingView: View {
         paired(api)
     }
 
-    private func scan(_ target: Target) async {
+    @MainActor private func prepareScanner(_ request: ScanRequest) async {
+        defer { if !Task.isCancelled { preparing = nil } }
         problem = nil
-        guard DataScannerViewController.isSupported, await AVCaptureDevice.requestAccess(for: .video),
-              DataScannerViewController.isAvailable else {
+        if request.checkPrevious, let api = await DiagramAPI.previousIfOnline() {
+            if !Task.isCancelled { previous = api }
+            return
+        }
+        // Reusing a verified address does not require access to the camera.
+        guard !Task.isCancelled else { return }
+        let target = request.target
+        let supported = DataScannerViewController.isSupported
+        let permitted = supported ? await AVCaptureDevice.requestAccess(for: .video) : false
+        guard !Task.isCancelled else { return }
+        guard permitted, DataScannerViewController.isAvailable else {
             enter(target)
             problem = target == .btc ? "相机不可用，请粘贴图表的局域网地址。" : "相机不可用，请粘贴配对链接。"
             return

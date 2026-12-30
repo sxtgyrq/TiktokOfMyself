@@ -22,6 +22,31 @@ struct DiagramTimeline {
     }
     var following: Bool { rightEdge == nil }
 
+    // Bookmark just the viewport. Live samples continue to arrive while a rule is focused.
+    struct Viewport {
+        let hours: Int
+        let zoom: Double
+        let rightEdge: Date?
+        let cursor: Date?
+    }
+
+    var viewport: Viewport { Viewport(hours: hours, zoom: zoom, rightEdge: rightEdge, cursor: cursor) }
+
+    mutating func focusTrace(minutes: Int, longestPeriod: Int) {
+        guard !locked, latest != nil, minutes > 0, longestPeriod > 0 else { return }
+        let seconds = Double(minutes + longestPeriod) * 60
+        zoom = min(24, max(1, floor(duration / (seconds * 1.18))))
+        rightEdge = nil
+        cursor = nil
+    }
+
+    mutating func restore(_ view: Viewport) {
+        guard !locked, hours == view.hours else { return }
+        zoom = view.zoom
+        move(to: view.rightEdge ?? end)
+        cursor = view.cursor.flatMap { (visibleStart...visibleEnd).contains($0) ? $0 : nil }
+    }
+
     mutating func update(_ data: DiagramSnapshot) {
         latest = data
         if locked {
