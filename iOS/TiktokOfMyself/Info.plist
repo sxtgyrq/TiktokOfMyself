@@ -7,12 +7,16 @@
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.2</string>
-    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>4</string>
     <key>UILaunchScreen</key><dict/>
-    <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
-    <key>NSCameraUsageDescription</key><string>扫描你电脑上独映生成的局域网配对二维码。</string>
-    <key>NSLocalNetworkUsageDescription</key><string>从你选择的电脑视频文件夹读取视频和保存观看偏好。</string>
+    <key>UISupportedInterfaceOrientations</key><array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+    <key>NSCameraUsageDescription</key><string>扫描独映电脑端的配对二维码或 BTC/USDT 图表二维码。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>连接你的电脑，读取视频、保存观看偏好或查看 BTC/USDT 实时图表。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>

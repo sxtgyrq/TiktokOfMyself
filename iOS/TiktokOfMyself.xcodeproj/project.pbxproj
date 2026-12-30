@@ -4,6 +4,16 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        000000000000000000000080 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramAPI.swift; sourceTree = "<group>"; };
+        000000000000000000000090 = {isa = PBXBuildFile; fileRef = 000000000000000000000080; };
+        000000000000000000000081 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramTimeline.swift; sourceTree = "<group>"; };
+        000000000000000000000091 = {isa = PBXBuildFile; fileRef = 000000000000000000000081; };
+        000000000000000000000082 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramControls.swift; sourceTree = "<group>"; };
+        000000000000000000000092 = {isa = PBXBuildFile; fileRef = 000000000000000000000082; };
+        000000000000000000000083 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramPlots.swift; sourceTree = "<group>"; };
+        000000000000000000000093 = {isa = PBXBuildFile; fileRef = 000000000000000000000083; };
+        000000000000000000000084 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagramView.swift; sourceTree = "<group>"; };
+        000000000000000000000094 = {isa = PBXBuildFile; fileRef = 000000000000000000000084; };
         000000000000000000000064 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyselfApp.swift; sourceTree = "<group>"; };
         000000000000000000000065 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryAPI.swift; sourceTree = "<group>"; };
         000000000000000000000066 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
@@ -17,9 +27,9 @@
         000000000000000000000072 = {isa = PBXBuildFile; fileRef = 000000000000000000000068; };
         000000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TiktokOfMyself.app; sourceTree = BUILT_PRODUCTS_DIR; };
         000000000000000000000002 = {isa = PBXGroup; children = (000000000000000000000003, 000000000000000000000004,); sourceTree = "<group>"; };
-        000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000064, 000000000000000000000065, 000000000000000000000066, 000000000000000000000067, 000000000000000000000068, 000000000000000000000069,); path = TiktokOfMyself; sourceTree = "<group>"; };
+        000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000080, 000000000000000000000081, 000000000000000000000082, 000000000000000000000083, 000000000000000000000084, 000000000000000000000064, 000000000000000000000065, 000000000000000000000066, 000000000000000000000067, 000000000000000000000068, 000000000000000000000069,); path = TiktokOfMyself; sourceTree = "<group>"; };
         000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000001,); name = Products; sourceTree = "<group>"; };
-        000000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000006E, 00000000000000000000006F, 000000000000000000000070, 000000000000000000000071,); runOnlyForDeploymentPostprocessing = 0; };
+        000000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000090, 000000000000000000000091, 000000000000000000000092, 000000000000000000000093, 000000000000000000000094, 00000000000000000000006E, 00000000000000000000006F, 000000000000000000000070, 000000000000000000000071,); runOnlyForDeploymentPostprocessing = 0; };
         000000000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000072,); runOnlyForDeploymentPostprocessing = 0; };
         000000000000000000000007 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
         000000000000000000000008 = {

@@ -16,6 +16,16 @@ jobs:
           xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/LibraryAPI.swift \
             iOS/Tests/FeedStateTests.swift -o "$RUNNER_TEMP/check-feed"
           "$RUNNER_TEMP/check-feed"
+      - name: Test BTC/USDT pairing, time series and timeline controls
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
+            iOS/Tests/DiagramAPITests.swift -o "$RUNNER_TEMP/check-diagram"
+          "$RUNNER_TEMP/check-diagram"
+          xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
+            iOS/TiktokOfMyself/DiagramTimeline.swift iOS/Tests/DiagramTimelineTests.swift \
+            -o "$RUNNER_TEMP/check-timeline"
+          "$RUNNER_TEMP/check-timeline"
       - name: Build and verify the unsigned iPhone IPA
         run: |
           set -euo pipefail
@@ -49,8 +59,26 @@ jobs:
           sleep 5
           xcrun simctl io "$device" screenshot pairing.png
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
+
+          log="$RUNNER_TEMP/diagram-fixture.log"
+          python3 iOS/Tests/DiagramFixture.py >"$log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true; cat "$log"' EXIT
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1:26388/health
+          xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram
+          for i in {1..20}; do
+            if grep -q 'Served diagram snapshot' "$log"; then break; fi
+            sleep 1
+          done
+          sleep 4
+          xcrun simctl io "$device" screenshot diagram.png
+          grep -q 'Served diagram snapshot' "$log"
+          xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
       - uses: actions/upload-artifact@v6
+        if: always() && hashFiles('pairing.png') != ''
         with:
           name: iPhone-screenshot
-          path: pairing.png
+          path: |
+            pairing.png
+            diagram.png
           retention-days: 14
