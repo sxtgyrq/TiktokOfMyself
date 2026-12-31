@@ -61,6 +61,36 @@ def snapshot():
                 expected=24 * sum(60 // p for p in PERIODS), points=points)
 
 
+def preview(rule):
+    # Exercise both sides of a match, including mixed daily and rolling sources.
+    matches, points = [], {}
+    direction = "long" if rule["allowLong"] else "short"
+    for age, duration in [(28, 36), (84, 17)]:
+        when = (NOW - timedelta(hours=age)).replace(minute=0)
+        traces = []
+        for offset in range(-rule["minutes"]-240, 241):
+            time = when + timedelta(minutes=offset)
+            wave = 0.05 * sin(offset / 7) + 0.03 * sin(offset / 17)
+            rising = -rule["minutes"]-120 <= offset < duration
+            l5 = round((0.64 if rising == rule["allowLong"] else 0.31) + wave, 4)
+            for source in PERIODS:
+                if time.minute % source == 0:
+                    points[time, source] = dict(minutes=source, end=time.isoformat(),
+                                                l5=l5, s5=round(0.95-l5, 4))
+        for period in rule["periods"]:
+            end = when - (when - EPOCH) % timedelta(minutes=period)
+            pair = points[end, 1]
+            traces.append(dict(minutes=period, end=end.isoformat(), status=direction,
+                               start=(end - timedelta(minutes=rule["minutes"])).isoformat(),
+                               l5=pair["l5"], s5=pair["s5"]))
+        matches.append(dict(time=when.isoformat(), direction=direction, durationMinutes=duration,
+                            incomplete=False, ongoing=False, traces=traces))
+    return dict(start=(NOW-timedelta(days=7)).isoformat(), end=NOW.isoformat(), total=2,
+                dailyAverage=2/7, shortestMinutes=17, longestMinutes=36, averageMinutes=26.5,
+                coveredMinutes=9450, windowMinutes=10080, coverage=9450/10080,
+                matches=matches, points=[points[key] for key in sorted(points)])
+
+
 settings = alerts()
 
 
@@ -79,13 +109,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        if self.path not in ("/alerts?v=3", "/alerts/test?v=3"):
+        if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3"):
             return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
             return self.reply({"error": "permission"}, 403)
         if self.headers.get_content_type() != "application/json":
             return self.reply({"error": "content type"}, 415)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/alerts/preview?v=3":
+            assert set(data) == {"rule"} and data["rule"]["allowLong"] != data["rule"]["allowShort"]
+            print("Served read-only draft preview", flush=True)
+            return self.reply(preview(data["rule"]))
         if self.path == "/alerts/test?v=3":
             if data != {}:
                 return self.reply({"error": "expected an empty object"}, 400)

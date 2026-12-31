@@ -29,7 +29,11 @@ extension DiagramAPI {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.timeoutInterval = 25
         }
-        let (data, response) = try await Self.session.data(for: request)
+        let preview = path == "alerts/preview"
+        let (data, response) = try await (preview ? Self.previewSession : Self.session).data(for: request)
+        if preview, response.url == url, (response as? HTTPURLResponse)?.statusCode == 404 {
+            throw DiagramEditError.message("请先将监测电脑更新到支持「查找匹配位置」的版本。")
+        }
         guard response.url == url, let http = response as? HTTPURLResponse,
               http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
         if http.statusCode == 409 && path == "alerts" { throw DiagramEditError.conflict }
@@ -57,6 +61,103 @@ extension DiagramAPI {
 
     func testAlertSound() async throws {
         _ = try await alertRequest("alerts/test", body: Data("{}".utf8))
+    }
+
+    func preview(_ rule: DiagramAlertRule) async throws -> DiagramAlertPreview {
+        guard rule.allowLong != rule.allowShort, !rule.periods.isEmpty, (1...10080).contains(rule.minutes),
+              rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else {
+            throw DiagramEditError.message("请检查追溯时长、方向和监测周期。")
+        }
+        let body = try JSONEncoder().encode(["rule": rule])
+        let data = try await alertRequest("alerts/preview", body: body)
+        try Task.checkCancellation()
+        return try DiagramAlertPreview.decode(data, rule: rule)
+    }
+}
+
+/// Read-only snapshot for one draft. The monitor makes every alert decision;
+/// the client only aligns its raw scores for plotting.
+struct DiagramAlertPreview {
+    struct Match: Decodable, Identifiable {
+        var id: Date { time }
+        let time: Date
+        let direction: String
+        let durationMinutes: Int
+        let ongoing, incomplete: Bool
+        let traces: [DiagramAlertTrace]
+    }
+
+    private struct Payload: Decodable {
+        struct Sample: Decodable {
+            let minutes: Int
+            let end: Date
+            let l5, s5: Double
+        }
+        let start, end: Date
+        let total: Int
+        let dailyAverage: Double
+        let shortestMinutes, longestMinutes, averageMinutes: Double?
+        let coveredMinutes, windowMinutes: Int
+        let coverage: Double
+        let matches: [Match]
+        let points: [Sample]
+    }
+
+    let start, end: Date
+    let total: Int
+    let dailyAverage: Double
+    let shortestMinutes, longestMinutes, averageMinutes: Double?
+    let coveredMinutes, windowMinutes: Int
+    let coverage: Double
+    let matches: [Match]
+    let series: [Int: [DiagramPoint]]
+
+    static func decode(_ data: Data, rule: DiagramAlertRule) throws -> Self {
+        guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            try DiagramSnapshot.beijing(decoder.singleValueContainer().decode(String.self))
+        }
+        let p = try decoder.decode(Payload.self, from: data)
+        let invalid = URLError(.cannotParseResponse)
+        guard p.windowMinutes == 10080, p.end.timeIntervalSince(p.start) == 604800,
+              (0...p.windowMinutes).contains(p.coveredMinutes), (0...1).contains(p.coverage),
+              (0...p.windowMinutes).contains(p.total), p.matches.count == min(p.total, 10),
+              p.dailyAverage >= 0, (1...10080).contains(rule.minutes),
+              !rule.periods.isEmpty, rule.allowLong != rule.allowShort,
+              Set(rule.periods).count == rule.periods.count,
+              rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else { throw invalid }
+        var previous = p.end.addingTimeInterval(60)
+        for match in p.matches {
+            guard match.time >= p.start, match.time < previous, match.time <= p.end,
+                  match.direction == (rule.allowLong ? "long" : "short"),
+                  (0...p.windowMinutes).contains(match.durationMinutes),
+                  match.traces.count == rule.periods.count,
+                  Set(match.traces.map(\.minutes)) == Set(rule.periods),
+                  match.traces.allSatisfy({
+                      $0.status == match.direction && $0.isValid(lookback: rule.minutes) &&
+                      $0.end <= match.time && match.time.timeIntervalSince($0.end) < Double($0.minutes * 60)
+                  }) else { throw invalid }
+            previous = match.time
+        }
+
+        // The first match may need up to a week of preceding samples plus
+        // two alignment steps. Keep this separate from the live 168 h limit.
+        let hours = 341
+        let lower = p.end.addingTimeInterval(-Double(hours * 3600))
+        var series = Dictionary(uniqueKeysWithValues: DiagramPeriods.base.map { ($0, [DiagramPoint]()) })
+        for sample in p.points {
+            guard DiagramPeriods.base.contains(sample.minutes), sample.end > lower, sample.end <= p.end,
+                  (0...1).contains(sample.l5), (0...1).contains(sample.s5),
+                  DiagramPeriods.isAligned(sample.end, minutes: sample.minutes),
+                  (series[sample.minutes]?.last?.end ?? lower) < sample.end else { throw invalid }
+            series[sample.minutes, default: []].append(DiagramPoint(end: sample.end, l5: sample.l5, s5: sample.s5))
+        }
+        DiagramPeriods.addExtras(to: &series, start: lower, hours: hours)
+        return Self(start: p.start, end: p.end, total: p.total, dailyAverage: p.dailyAverage,
+                    shortestMinutes: p.shortestMinutes, longestMinutes: p.longestMinutes,
+                    averageMinutes: p.averageMinutes, coveredMinutes: p.coveredMinutes,
+                    windowMinutes: p.windowMinutes, coverage: p.coverage, matches: p.matches, series: series)
     }
 }
 

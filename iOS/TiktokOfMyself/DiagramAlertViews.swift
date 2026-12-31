@@ -68,6 +68,7 @@ struct DiagramAlertPanel: View {
     let now: Date?
     let save: ([DiagramAlertRule], Int64) async throws -> Void
     let testSound: () async throws -> Void
+    let preview: (DiagramAlertRule) async throws -> DiagramAlertPreview
     let focus: (DiagramAlertRule) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var heightClass
@@ -80,6 +81,7 @@ struct DiagramAlertPanel: View {
     @State private var notice: String?
     @State private var prompt: Confirmation?
     @State private var nextTest = Date.distantPast
+    @State private var previewRule: DiagramAlertRule?
 
     private var editing: Bool { original != nil }
     private var changed: Bool { editing && original?.rules != draft }
@@ -143,10 +145,18 @@ struct DiagramAlertPanel: View {
         .disabled(busy)
         .interactiveDismissDisabled(busy || changed)
         .alert(item: $prompt) { confirmation($0) }
+        .fullScreenCover(item: $previewRule) { rule in
+            DiagramPreviewView(rule: rule, request: preview)
+        }
         #if targetEnvironment(simulator)
-        .onChange(of: canEdit, initial: true) { _, ready in
-            if ready, !editing, let snapshot, ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
-                begin(snapshot)
+        .task(id: canEdit) {
+            guard canEdit, !editing, let snapshot else { return }
+            let args = ProcessInfo.processInfo.arguments
+            let showPreview = args.contains("--test-btc-preview") || args.contains("--test-btc-match")
+            if args.contains("--test-btc-editor") || showPreview { begin(snapshot) }
+            if showPreview {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled, let rule = draft.first { openPreview(rule) }
             }
         }
         #endif
@@ -217,7 +227,8 @@ struct DiagramAlertPanel: View {
                 Text("各周期须持续同向且无交点。重播不会发送通知。")
                 ForEach(snapshot.rules) { rule in
                     if let result = snapshot.results.first(where: { $0.id == rule.id }) {
-                        RuleStatusCard(rule: rule, result: result, now: now) { focus(rule) }
+                        RuleStatusCard(rule: rule, result: result, now: now,
+                                       preview: { openPreview(rule) }, focus: { focus(rule) })
                     }
                 }
                 Text("北京时间 · 满足时显示最新完结时间，有交点时显示最近交点时间，缺数据时显示缺失时间。")
@@ -233,7 +244,7 @@ struct DiagramAlertPanel: View {
                 let id = rule.id
                 AlertRuleEditor(rule: $rule, open: expanded == id,
                                 toggle: { expanded = expanded == id ? nil : id },
-                                remove: { prompt = .remove(id) })
+                                remove: { prompt = .remove(id) }, preview: { openPreview(rule) })
                     .id(id)
             }
         }
@@ -277,6 +288,14 @@ struct DiagramAlertPanel: View {
         draft.append(DiagramAlertRule(id: id, name: "预警规则 \(n)", periods: [60, 48, 30, 24],
                                      minutes: 75, allowLong: true, allowShort: false, enabled: true))
         expanded = id
+    }
+
+    private func openPreview(_ rule: DiagramAlertRule) {
+        if let error = rule.inputError { notice = error; return }
+        notice = nil
+        var copy = rule
+        copy.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        previewRule = copy
     }
 
     private func validate() {
@@ -411,7 +430,7 @@ private extension View {
 private struct AlertRuleEditor: View {
     @Binding var rule: DiagramAlertRule
     let open: Bool
-    let toggle, remove: () -> Void
+    let toggle, remove, preview: () -> Void
 
     private var direction: String {
         if rule.allowLong == rule.allowShort { return "待选方向" }
@@ -441,6 +460,17 @@ private struct AlertRuleEditor: View {
             if open {
                 Divider().overlay(DiagramStyle.border)
                 fields
+                Button(action: preview) {
+                    HStack {
+                        Label("查找匹配位置", systemImage: "chart.xyaxis.line").bold()
+                        Spacer(minLength: 4)
+                        Text("近 7 天 · 无需保存").font(.caption)
+                        Image(systemName: "chevron.right")
+                    }.font(.subheadline).padding(.horizontal, 10).frame(minHeight: 42)
+                        .foregroundStyle(DiagramStyle.blue)
+                        .background(DiagramStyle.selected.opacity(0.45), in: .rect(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                }.disabled(rule.inputError != nil).opacity(rule.inputError == nil ? 1 : 0.5)
                 HStack {
                     Text("监测周期（分钟）").fontWeight(.semibold).foregroundStyle(DiagramStyle.text)
                     Spacer(minLength: 0)
@@ -577,7 +607,7 @@ private struct RuleStatusCard: View {
     let rule: DiagramAlertRule
     let result: DiagramAlertResult
     let now: Date?
-    let focus: () -> Void
+    let preview, focus: () -> Void
 
     private var overall: (String, Color) {
         switch result.status {
@@ -611,6 +641,10 @@ private struct RuleStatusCard: View {
             HStack {
                 Text(result.delivery)
                 Spacer(minLength: 0)
+                if rule.inputError == nil {
+                    Button("查找匹配位置", action: preview).foregroundStyle(DiagramStyle.blue)
+                        .traceButton(false)
+                }
                 if rule.enabled {
                     Button("主图追溯", action: focus).foregroundStyle(DiagramStyle.blue)
                         .traceButton(false)

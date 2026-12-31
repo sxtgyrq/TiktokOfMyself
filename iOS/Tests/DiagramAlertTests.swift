@@ -18,6 +18,24 @@ struct DiagramAlertTests {
         let view = try await api.alerts()
         precondition(view.canEdit == true && view.rules.count == 1)
         var rule = view.rules[0]
+        var draft = rule
+        draft.minutes = 59
+        draft.periods = Array(1...60)
+        draft.allowLong = false
+        draft.allowShort = true
+        draft.enabled = false
+        let trial = try await api.preview(draft)
+        precondition(trial.total == 2 && trial.matches.count == 2 && trial.coverage == 0.9375)
+        precondition(trial.matches[0].time > trial.matches[1].time)
+        precondition(trial.matches[0].direction == "short" && trial.matches[0].durationMinutes == 36)
+        precondition(trial.matches[0].traces.count == 60 && trial.averageMinutes == 26.5)
+        for trace in trial.matches[0].traces {
+            precondition(trace.end.timeIntervalSince(trace.start) == 59 * 60)
+            precondition(trial.series[trace.minutes]!.contains { $0.end == trace.end && $0.s5 > $0.l5 })
+        }
+        let afterTrial = try await api.alerts()
+        precondition(view == afterTrial)
+        print("Unsaved, disabled preview with all 60 periods and unchanged server rules passed")
         rule.name = "测试做空"
         rule.allowLong = false
         rule.allowShort = true

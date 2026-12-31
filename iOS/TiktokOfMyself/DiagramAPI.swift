@@ -153,6 +153,7 @@ struct DiagramAPI {
     #endif
 
     static let session = makeSession(request: 8, resource: 12)
+    static let previewSession = makeSession(request: 30, resource: 60)
     private static let probeSession = makeSession(request: 3, resource: 3)
     private static let lastAddress = "btc.lastWorkingDiagram"
 

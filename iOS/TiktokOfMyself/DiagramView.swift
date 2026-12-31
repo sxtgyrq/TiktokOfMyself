@@ -131,7 +131,7 @@ struct DiagramView: View {
         .sheet(isPresented: $sharing) { sharePanel }
         .sheet(isPresented: $showingAlerts) {
             DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
-                              save: saveAlerts, testSound: testAlertSound) { rule in
+                              save: saveAlerts, testSound: testAlertSound, preview: api.preview) { rule in
                 showingAlerts = false
                 focusRule(rule)
             }
@@ -216,7 +216,8 @@ struct DiagramView: View {
         if old == nil, let current = active {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--test-btc-focused") { focusRule(current) }
-            if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") {
+            if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") ||
+               args.contains("--test-btc-preview") || args.contains("--test-btc-match") {
                 showingAlerts = true
             }
             if args.contains("--test-btc-save") || args.contains("--test-btc-restored") {
