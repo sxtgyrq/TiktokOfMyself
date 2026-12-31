@@ -17,6 +17,7 @@ struct DiagramPlots: View {
     let zoom: Double
     @Binding var cursor: Date?
     @Binding var topPeriod: Int?
+    @Binding var legendPeriod: Int?
     let traces: [Int: DiagramAlertTrace]
     let replay: Int
     let footer: DiagramFooter
@@ -49,7 +50,7 @@ struct DiagramPlots: View {
                             footer
                         }
                     }
-                    .scrollPosition(id: split ? $topPeriod : .constant(nil), anchor: .top)
+                    .scrollPosition(id: split ? $topPeriod : (wide ? .constant(nil) : $legendPeriod), anchor: .top)
                     .id(split ? periods : periods.map { -$0 })
                     .onChange(of: replay) { _, _ in
                         // Only an explicit replay may scroll to an off-screen rule.
@@ -109,20 +110,27 @@ struct DiagramPlots: View {
         // The list can be reversed without changing which curves paint on top.
         let combined = plot(periods.sorted(), scale)
         let list = LazyVStack(spacing: 0) {
+            if !scale.wide {
+                // Include the plot itself as a target, so the first legend item
+                // doesn't scroll the entire chart off screen on the next launch.
+                combined.frame(height: min(580, max(175, room * 0.78)))
+                    .padding(.horizontal, 5).background(DiagramStyle.panel).id(0)
+            }
             ForEach(periods, id: \.self) { minutes in
                 readout(minutes, scale)
                     .padding(.horizontal, scale.wide ? 8 : 10)
                     .overlay(alignment: .top) { plotDivider }
+                    .id(minutes)
             }
-        }.background(plotColor(0x101722))
+        }.scrollTargetLayout().background(plotColor(0x101722))
         if scale.wide {
             // A long legend must not stretch the shared plot to the height of 60 rows.
             HStack(alignment: .top, spacing: 0) {
                 combined.padding(.horizontal, 8)
-                ScrollView(.vertical) { list }.frame(width: 136)
+                ScrollView(.vertical) { list }
+                    .scrollPosition(id: $legendPeriod, anchor: .top).frame(width: 136)
             }.frame(height: max(90, room))
         } else {
-            combined.frame(height: min(580, max(175, room * 0.78))).padding(.horizontal, 5)
             list
         }
     }

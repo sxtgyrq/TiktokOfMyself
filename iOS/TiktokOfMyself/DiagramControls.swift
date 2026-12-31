@@ -4,6 +4,7 @@ struct DiagramControls: View {
     @Binding var timeline: DiagramTimeline
     @Binding var filters: DiagramFilters
     @Binding var folded: Bool
+    @Binding var topPeriod: Int?
     @Binding var requested: Int?
     let wide: Bool
     let short: Bool
@@ -144,7 +145,11 @@ struct DiagramControls: View {
         pair("分图", "合图", first: filters.split) { filters.split = $0 }
     }
     private var order: some View {
-        pair("正序", "倒序", first: !filters.descending) { filters.descending = !$0 }
+        pair("正序", "倒序", first: !filters.descending) { ascending in
+            guard filters.descending == ascending else { return }
+            topPeriod = nil
+            filters.sort(descending: !ascending)
+        }
     }
     private func pair(_ a: String, _ b: String, first: Bool, change: @escaping (Bool) -> Void) -> some View {
         HStack(spacing: 1) {
@@ -257,17 +262,20 @@ struct DiagramControls: View {
     @ViewBuilder private var extraGrid: some View {
         let group = filters.activeExtras
         // Keep the controls and the time axis on screen, even with all 38 cycles.
+        let anchor = filters.showCycles ? $filters.cycleTop : $filters.dailyTop
         if wide {
             ScrollView(.horizontal) {
-                LazyHStack(spacing: 4) { chips(group, minimumWidth: 48) }
-            }.frame(height: buttonHeight).id(filters.ordered(group))
+                LazyHStack(spacing: 4) { chips(group, minimumWidth: 48) }.scrollTargetLayout()
+            }.scrollPosition(id: anchor, anchor: .leading)
+                .frame(height: buttonHeight).id(filters.ordered(group))
         } else {
             let rows: CGFloat = filters.showCycles && !short ? 3 : 2
             ScrollView(.vertical) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: 5), spacing: 4) {
                     chips(group)
-                }
-            }.frame(height: rows * (buttonHeight + 4) - 4).id(filters.ordered(group))
+                }.scrollTargetLayout()
+            }.scrollPosition(id: anchor, anchor: .topLeading)
+                .frame(height: rows * (buttonHeight + 4) - 4).id(filters.ordered(group))
         }
     }
 

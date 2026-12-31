@@ -44,6 +44,9 @@ struct DiagramTimelineTests {
         chosen.filters.long = false
         chosen.filters.expanded = true
         chosen.filters.showCycles = true
+        chosen.filters.legendPeriod = 59
+        chosen.filters.dailyTop = 16
+        chosen.filters.cycleTop = 37
         chosen.zoom = 14
         chosen.folded = true
         chosen.showTrace = false
@@ -59,6 +62,10 @@ struct DiagramTimelineTests {
         let restored = reopen()
         precondition(restored == chosen && restored.filters.visible == [1, 7, 8, 45, 59, 60])
         precondition(restored.filters.activeExtras == DiagramPeriods.cycles)
+        var reversed = restored.filters
+        reversed.sort(descending: true)
+        precondition(reversed.selected == restored.filters.selected)
+        precondition(reversed.legendPeriod == nil && reversed.dailyTop == nil && reversed.cycleTop == nil)
         precondition(DiagramPreferences.load(for: other, in: defaults) == initial)
         var chart = DiagramTimeline(preferences: restored)
         precondition(chart.historyNeeded(for: 96) == 168)
@@ -92,6 +99,7 @@ struct DiagramTimelineTests {
         let repaired = reopen()
         precondition(repaired.filters.visible == [15] && repaired.filters.long && repaired.filters.short)
         precondition(repaired.topPeriod == nil)
+        precondition(repaired.filters.legendPeriod == nil)
         precondition(repaired.zoom == 1 && repaired.hours == nil && repaired.folded)
         chosen.filters.selected = []
         chosen.zoom = 0
@@ -113,6 +121,11 @@ struct DiagramTimelineTests {
         var axis = DiagramTimeline(preferences: prefs)
         precondition(axis.historyNeeded(for: 6) == 24)
         precondition(axis.historyNeeded(for: 24) == nil && axis.historyNeeded(for: 48) == nil)
+        var fallback = axis
+        fallback.followServerHours()
+        fallback.update(snapshot(0, hours: 6))
+        precondition(fallback.historyNeeded(for: 6) == nil && fallback.hours == 6)
+        precondition(fallback.cursor == at(-240) && fallback.zoom == 4)
 
         // A wider server window must not stretch the remembered phone viewport.
         axis.update(snapshot(0, hours: 48, closes: [-1500, -240, -120, 0]))

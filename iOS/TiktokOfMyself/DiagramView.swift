@@ -36,6 +36,7 @@ struct DiagramView: View {
     @State private var problem: String?
     @State private var rangeProblem: String?
     @State private var requestedHours: Int?
+    @State private var shorterHistory: Int?
     @State private var retry = 0
     @State private var qr: UIImage?
     @State private var alerts: DiagramAlertSnapshot?
@@ -89,6 +90,7 @@ struct DiagramView: View {
                 if !folded && !(wide && short) { header(wide: wide) }
                 VStack(spacing: 0) {
                     DiagramControls(timeline: $timeline, filters: $filters, folded: $folded,
+                                    topPeriod: $topPeriod,
                                     requested: $requestedHours, wide: wide, short: short,
                                     clock: clock, close: close, share: { sharing = true },
                                     alertActive: !enabled.isEmpty && !alertsUnavailable && alerts?.muted == false,
@@ -119,7 +121,11 @@ struct DiagramView: View {
         .buttonStyle(.plain)
         .tint(DiagramStyle.blue)
         .onAppear { qr = makeQR() }
-        .onChange(of: displayPreferences) { _, _ in rememberDisplay() }
+        // Coalesce thumb/slider motion; leaving or backgrounding flushes immediately.
+        .task(id: displayPreferences) {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            rememberDisplay()
+        }
         .onChange(of: phase) { _, next in if next != .active { rememberDisplay() } }
         .onDisappear { rememberDisplay() }
         .sheet(isPresented: $sharing) { sharePanel }
@@ -162,21 +168,25 @@ struct DiagramView: View {
             do {
                 var data = try await api.snapshot()
                 try Task.checkCancellation()
-                if let hours = timeline.historyNeeded(for: data.hours) {
-                    do {
-                        try await api.setHours(hours)
-                        try Task.checkCancellation()
-                        data = try await api.snapshot()
-                    } catch {
-                        if Task.isCancelled { return }
-                        rangeProblem = error.localizedDescription
-                    }
+                // Never let a temporary short response replace a longer saved view.
+                // Send at most one expansion per attempt, then only poll for data.
+                if let hours = timeline.historyNeeded(for: data.hours), shorterHistory == nil {
+                    shorterHistory = data.hours
+                    try await api.setHours(hours)
+                    try Task.checkCancellation()
+                    data = try await api.snapshot()
                     try Task.checkCancellation()
                 }
-                timeline.update(data)
-                api.rememberIfValid(data)
-                received = Date()
-                problem = nil
+                if timeline.historyNeeded(for: data.hours) != nil {
+                    shorterHistory = data.hours
+                    problem = "等待电脑返回完整时间范围"
+                } else {
+                    shorterHistory = nil
+                    timeline.update(data)
+                    api.rememberIfValid(data)
+                    received = Date()
+                    problem = nil
+                }
             } catch {
                 if Task.isCancelled { return }
                 problem = error.localizedDescription
@@ -193,7 +203,8 @@ struct DiagramView: View {
         alertsUnavailable = false
         if revised {
             if let current = active {
-                let resumingFocus = old == nil && selectedRule == current.id
+                let resumingFocus = old == nil && selectedRule == current.id &&
+                    !filters.selected.isDisjoint(with: current.periods)
                 selectedRule = current.id
                 if savedView != nil && !resumingFocus && old != current { focusRule(current) }
             } else {
@@ -337,14 +348,27 @@ struct DiagramView: View {
                      end: timeline.visibleEnd, split: filters.split, showL5: filters.long, showS5: filters.short,
                      locked: timeline.locked, toggleLock: { timeline.toggleLock() },
                      focus: { filters.focus($0) }, pan: { timeline.pan(by: $0) }, zoom: timeline.zoom,
-                     cursor: $timeline.cursor, topPeriod: $topPeriod, traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
+                     cursor: $timeline.cursor, topPeriod: $topPeriod, legendPeriod: $filters.legendPeriod,
+                     traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
                          offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor))
             .id(focusGeneration)
     }
 
     private var waiting: some View {
         VStack(spacing: 12) {
-            if let problem {
+            if let shorterHistory, let problem {
+                Text("正在恢复 \(timeline.hours) 小时视图").font(.headline)
+                Text(problem).lineLimit(3).foregroundStyle(DiagramStyle.muted)
+                Button("重新请求历史数据") {
+                    self.shorterHistory = nil
+                    retry += 1
+                }.foregroundStyle(DiagramStyle.blue)
+                Button("改用当前 \(shorterHistory) 小时") {
+                    timeline.followServerHours()
+                    self.shorterHistory = nil
+                    retry += 1
+                }.foregroundStyle(DiagramStyle.blue)
+            } else if let problem {
                 Image(systemName: "wifi.exclamationmark").font(.title2)
                 Text("未连接到 BTC/USDT 图表").font(.headline)
                 Text(problem).lineLimit(3)

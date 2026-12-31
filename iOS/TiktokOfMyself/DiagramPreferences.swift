@@ -8,11 +8,21 @@ struct DiagramFilters: Codable, Equatable {
     var descending = true
     var expanded = false
     var showCycles = false
+    var legendPeriod: Int?
+    var dailyTop: Int?
+    var cycleTop: Int?
     var visible: [Int] { ordered(DiagramPeriods.all).filter { selected.contains($0) } }
     var extraCount: Int { selected.subtracting(DiagramPeriods.base).count }
     var activeExtras: [Int] { showCycles ? DiagramPeriods.cycles : DiagramPeriods.extra }
 
     func ordered(_ group: [Int]) -> [Int] { descending ? Array(group.reversed()) : group }
+
+    mutating func sort(descending: Bool) {
+        self.descending = descending
+        legendPeriod = nil
+        dailyTop = nil
+        cycleTop = nil
+    }
 
     mutating func focus(_ minutes: Int) {
         let regular = DiagramPeriods.base.contains(minutes)
@@ -64,6 +74,9 @@ struct DiagramPreferences: Codable, Equatable {
         if !(1...24).contains(settings.zoom) { settings.zoom = 1 }
         if let hours = settings.hours, !(6...168).contains(hours) { settings.hours = nil }
         if let top = settings.topPeriod, !settings.filters.selected.contains(top) { settings.topPeriod = nil }
+        if let top = settings.filters.legendPeriod, !settings.filters.selected.contains(top) { settings.filters.legendPeriod = nil }
+        if let top = settings.filters.dailyTop, !DiagramPeriods.extra.contains(top) { settings.filters.dailyTop = nil }
+        if let top = settings.filters.cycleTop, !DiagramPeriods.cycles.contains(top) { settings.filters.cycleTop = nil }
         if let prior = settings.beforeFocus,
            !(1...24).contains(prior.viewport.zoom) || !(6...168).contains(prior.viewport.hours) ||
            !prior.filters.selected.isSubset(of: DiagramPeriods.all) {
