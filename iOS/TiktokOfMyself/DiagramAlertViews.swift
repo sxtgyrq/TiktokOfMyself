@@ -109,6 +109,13 @@ struct DiagramAlertPanel: View {
                         access
                         if editing {
                             editor
+                                #if targetEnvironment(simulator)
+                                .onAppear {
+                                    if ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
+                                        try? Data().write(to: URL.documentsDirectory.appending(path: "editor-ready"))
+                                    }
+                                }
+                                #endif
                         } else if !offline, let snapshot, snapshot.error == nil {
                             status(snapshot)
                         }
@@ -463,9 +470,9 @@ private struct AlertRuleEditor: View {
                     Button("全选") { rule.periods = DiagramPeriods.all.sorted(by: >) }
                     Button("全不选") { rule.periods = [] }
                 }.foregroundStyle(DiagramStyle.blue).frame(minHeight: 30)
-                group("整点对齐", DiagramPeriods.base)
-                group("每日 00:00 对齐", DiagramPeriods.extra)
-                group("从 2000-01-01 00:00 连续循环", DiagramPeriods.cycles)
+                group("常规周期", DiagramPeriods.base)
+                group("每日对齐 · 北京时间 00:00", DiagramPeriods.extra)
+                group("连续循环 · 北京时间 2000-01-01 起", DiagramPeriods.cycles)
                 Divider().overlay(DiagramStyle.border)
                 Button(role: .destructive, action: remove) {
                     Label("删除此规则", systemImage: "trash")
@@ -511,7 +518,8 @@ private struct AlertRuleEditor: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.body)
-                Text(long ? "做多" : "做空").fontWeight(.semibold)
+                Text(long ? "做多 L5 > S5" : "做空 S5 > L5").fontWeight(.semibold)
+                    .lineLimit(1).minimumScaleFactor(0.72)
             }.frame(maxWidth: .infinity, minHeight: 38)
                 .foregroundStyle(selected ? color : DiagramStyle.muted)
                 .background(color.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 6))

@@ -222,21 +222,23 @@ struct DiagramControls: View {
     }
 
     private var regular: some View {
-        HStack(spacing: 4) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: wide ? 12 : 6), spacing: 4) {
-                chips(DiagramPeriods.base)
+        let height = wide ? buttonHeight : buttonHeight * 2 + 4
+        return GeometryReader { area in
+            HStack(spacing: 4) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: wide ? 12 : 6), spacing: 4) {
+                    chips(DiagramPeriods.base)
+                }.frame(width: max(0, area.size.width - 36))
+                Button {
+                    filters.selected.formUnion(DiagramPeriods.base)
+                    filters.long = true
+                    filters.short = true
+                    if !timeline.locked { timeline.cursor = nil }
+                } label: {
+                    Text("全部").foregroundStyle(DiagramStyle.blue)
+                        .frame(width: 32, height: height).contentShape(Rectangle())
+                }.accessibilityLabel("显示全部常规周期和两条曲线")
             }
-            Button {
-                filters.selected.formUnion(DiagramPeriods.base)
-                filters.long = true
-                filters.short = true
-                if !timeline.locked { timeline.cursor = nil }
-            } label: {
-                Text("全部").foregroundStyle(DiagramStyle.blue)
-                    .frame(width: 32, height: wide ? buttonHeight : buttonHeight * 2 + 4)
-                    .contentShape(Rectangle())
-            }.accessibilityLabel("显示全部常规周期和两条曲线")
-        }
+        }.frame(height: height)
     }
 
     private func chips(_ group: [Int], minimumWidth: CGFloat = 0) -> some View {
@@ -244,6 +246,7 @@ struct DiagramControls: View {
             let enabled = filters.selected.contains(m)
             let label = m == 60 ? "1 小时" : "\(m) 分钟"
             Text(label).font(.system(size: wide ? 11 : 12, weight: .semibold))
+                .lineLimit(1).minimumScaleFactor(0.65)
                 .foregroundStyle(enabled ? DiagramStyle.text : DiagramStyle.muted)
                 .frame(minWidth: minimumWidth, maxWidth: .infinity).frame(height: buttonHeight)
                 .background(enabled ? DiagramStyle.selected.opacity(0.65) : .clear, in: .rect(cornerRadius: 5))
