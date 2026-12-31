@@ -76,6 +76,7 @@ struct DiagramAlertPanel: View {
     // The live status keeps polling. Only an explicit reset may rebase a draft.
     @State private var original: DiagramAlertSnapshot?
     @State private var draft: [DiagramAlertRule] = []
+    @State private var editSession = UUID()
     @State private var expanded: String?
     @State private var busy = false
     @State private var notice: String?
@@ -107,7 +108,7 @@ struct DiagramAlertPanel: View {
                     VStack(alignment: .leading, spacing: 12) {
                         access
                         if editing {
-                            editor
+                            editor.id(editSession)
                                 #if targetEnvironment(simulator)
                                 .onAppear {
                                     if ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
@@ -159,8 +160,61 @@ struct DiagramAlertPanel: View {
                 if !Task.isCancelled, let rule = draft.first { openPreview(rule) }
             }
         }
+        .task(id: snapshot?.revision) {
+            let args = ProcessInfo.processInfo.arguments
+            guard args.contains("--test-btc-diagram"), args.contains("--test-btc-toggle"),
+                  let snapshot, canEdit, snapshot.rules.count == 3 else { return }
+            try? await exerciseToggles(snapshot)
+        }
         #endif
     }
+
+    #if targetEnvironment(simulator)
+    // The loopback fixture advances one revision per confirmed save. Wait for
+    // the real sheet to render status and editor rows between transitions.
+    @MainActor private func exerciseToggles(_ source: DiagramAlertSnapshot) async throws {
+        try await Task.sleep(for: .seconds(1))
+        guard !busy, !editing else { return }
+        switch source.revision {
+        case 44, 45:
+            let firstSave = source.revision == 44
+            guard source.rules.allSatisfy({ $0.enabled == firstSave }) else { return }
+            if !firstSave {
+                guard source.results.allSatisfy({ $0.status == "disabled" }), notice != nil else { return }
+            }
+            begin(source)
+            try await Task.sleep(for: .seconds(1))
+            for row in source.rules {
+                let toggle = ruleBinding(for: row)
+                toggle.wrappedValue.enabled = !firstSave && row.id == source.rules.first?.id
+            }
+            try await Task.sleep(for: .seconds(1))
+            guard changed, draft.allSatisfy({ $0.inputError == nil }) else { return }
+            commit()
+        case 46:
+            guard source.rules.map(\.enabled) == [true, false, false], notice != nil,
+                  let first = source.rules.first else { return }
+            begin(source)
+            try await Task.sleep(for: .seconds(1))
+            let old = ruleBinding(for: first)
+            draft.removeFirst()
+            guard old.wrappedValue.id == first.id else { return }
+            old.wrappedValue.enabled = true
+            guard draft == Array(source.rules.dropFirst()) else { return }
+            draft = []
+            try await Task.sleep(for: .milliseconds(500))
+            guard old.wrappedValue == first else { return }
+            begin(source)
+            old.wrappedValue.enabled = false
+            guard !changed else { return }
+            leave(close: false)
+            try await Task.sleep(for: .seconds(1))
+            guard !busy, !editing, old.wrappedValue.id == first.id else { return }
+            try Data().write(to: URL.documentsDirectory.appending(path: "toggle-ready"))
+        default: break
+        }
+    }
+    #endif
 
     private var header: some View {
         HStack {
@@ -203,7 +257,13 @@ struct DiagramAlertPanel: View {
             } else if let snapshot {
                 if canEdit {
                     HStack {
-                        Text(snapshot.muted ? "电脑已关闭推送" : "电脑持续监测，关闭独映后仍生效。")
+                        if snapshot.muted {
+                            Text("电脑已关闭推送")
+                        } else if !snapshot.rules.contains(where: \.enabled) {
+                            Text("当前没有启用的预警。")
+                        } else {
+                            Text("电脑持续监测，关闭独映后仍生效。")
+                        }
                         Spacer(minLength: 0)
                         TimelineView(.periodic(from: .now, by: 1)) { clock in
                             let seconds = max(0, Int(ceil(nextTest.timeIntervalSince(clock.date))))
@@ -240,14 +300,29 @@ struct DiagramAlertPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("各周期从各自最新完结点向前追溯，须持续同向且无交点。保存后电脑才会应用修改。")
             if draft.isEmpty { Text("没有规则。保存空列表会停止全部预警。").foregroundStyle(amber) }
-            ForEach($draft) { $rule in
+            ForEach(draft) { rule in
                 let id = rule.id
-                AlertRuleEditor(rule: $rule, open: expanded == id,
+                let binding = ruleBinding(for: rule)
+                AlertRuleEditor(rule: binding, open: expanded == id,
                                 toggle: { expanded = expanded == id ? nil : id },
-                                remove: { prompt = .remove(id) }, preview: { openPreview(rule) })
+                                remove: { prompt = .remove(id) }, preview: { openPreview(binding.wrappedValue) })
                     .id(id)
             }
         }
+    }
+
+    // A switch can still be updated while SwiftUI removes its row. Never hold
+    // an array index across that transition or write into a later edit session.
+    private func ruleBinding(for row: DiagramAlertRule) -> Binding<DiagramAlertRule> {
+        let session = editSession
+        return Binding(get: {
+            guard editing, editSession == session else { return row }
+            return draft.first { $0.id == row.id } ?? row
+        }, set: { value in
+            guard editing, !busy, editSession == session, value.id == row.id,
+                  let index = draft.firstIndex(where: { $0.id == row.id }) else { return }
+            draft[index] = value
+        })
     }
 
     private var footer: some View {
@@ -274,6 +349,7 @@ struct DiagramAlertPanel: View {
 
 
     private func begin(_ source: DiagramAlertSnapshot) {
+        editSession = UUID()
         original = source
         draft = source.rules
         expanded = draft.first?.id
@@ -387,7 +463,9 @@ struct DiagramAlertPanel: View {
         run {
             try await save(rules, original.revision)
             finish(close: false)
-            notice = rules.isEmpty ? "已清空预警设置。" : "预警已保存，电脑已重置提醒状态。"
+            if rules.isEmpty { notice = "已清空预警设置。" }
+            else if !rules.contains(where: \.enabled) { notice = "已保存，全部规则已停用。可点「编辑规则」重新启用。" }
+            else { notice = "预警已保存，电脑已重置提醒状态。" }
         }
     }
 

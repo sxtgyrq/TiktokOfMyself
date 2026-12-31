@@ -103,6 +103,23 @@ jobs:
           sleep 10
           xcrun simctl io "$device" screenshot reuse.png
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
+
+          xcrun simctl terminate "$device" com.sxtgyrq.TiktokOfMyself
+          curl -fsS -X POST http://127.0.0.1:26388/prepare-toggle
+          launch=$(xcrun simctl launch "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram --test-btc-toggle)
+          echo "$launch"
+          for i in {1..90}; do
+            if [[ -f "$container/Documents/toggle-ready" ]]; then break; fi
+            sleep 1
+          done
+          test -f "$container/Documents/toggle-ready"
+          grep -Fxq 'Toggle saved revision=45 enabled=0' "$log"
+          grep -Fxq 'Toggle saved revision=46 enabled=1' "$log"
+          sleep 5
+          xcrun simctl io "$device" screenshot toggle.png
+          xcrun simctl spawn "$device" launchctl list | awk -v pid="${launch##*: }" '
+            $1 == pid && /com\.sxtgyrq\.TiktokOfMyself/ { print; alive = 1 }
+            END { exit !alive }'
       - uses: actions/upload-artifact@v6
         if: always() && hashFiles('pairing.png') != ''
         with:
@@ -118,4 +135,5 @@ jobs:
             save.png
             restored.png
             reuse.png
+            toggle.png
           retention-days: 14

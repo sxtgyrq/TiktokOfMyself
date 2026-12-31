@@ -216,6 +216,11 @@ struct DiagramView: View {
         if old == nil, let current = active {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--test-btc-focused") { focusRule(current) }
+            if args.contains("--test-btc-toggle"), api.base == DiagramAPI.simulatorFixture.base,
+               next.revision == 44 {
+                focusRule(current)
+                showingAlerts = true
+            }
             if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") ||
                args.contains("--test-btc-preview") || args.contains("--test-btc-match") {
                 showingAlerts = true
@@ -256,6 +261,10 @@ struct DiagramView: View {
 
     @MainActor private func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64) async throws {
         guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--test-btc-toggle"),
+           api.base != DiagramAPI.simulatorFixture.base { throw DiagramEditError.readOnly }
+        #endif
         do {
             let next = try await api.saveAlerts(rules, revision: revision)
             alertGeneration += 1

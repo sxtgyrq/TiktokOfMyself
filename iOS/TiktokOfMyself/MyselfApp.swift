@@ -127,8 +127,18 @@ struct PairingView: View {
         VStack(alignment: .leading, spacing: 20) {
             HStack {
                 Image("Mark").resizable().frame(width: 44, height: 44).clipShape(.rect(cornerRadius: 12))
-                Text("独映").font(.title2.bold())
-                Text("TiktokOfMyself").foregroundStyle(.secondary).font(.subheadline)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("独映").font(.title2.bold())
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                           let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                            Text("v\(version) (\(build))")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .accessibilityLabel("版本 \(version)，构建号 \(build)")
+                        }
+                    }
+                    Text("TiktokOfMyself").foregroundStyle(.secondary).font(.subheadline)
+                }
             }
             Spacer()
             Text("只刷自己的\n视频。").font(.system(size: 50, weight: .bold)).lineSpacing(4)

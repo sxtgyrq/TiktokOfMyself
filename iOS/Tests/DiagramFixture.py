@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from math import sin
+from threading import Lock
 
 
 PERIODS = (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)
@@ -34,6 +35,19 @@ def alerts():
         traces.append(trace)
     result = dict(id=rule["id"], status="missing", delivery="等待完整数据", traces=traces)
     return dict(revision=1, rules=[rule], results=[result], muted=False)
+
+
+def toggle_alerts(revision):
+    source = alerts()
+    rules, results = [], []
+    for index, char in enumerate("abc"):
+        enabled = revision == 44 or (revision == 46 and index == 0)
+        rule = dict(source["rules"][0], id=char * 32, version="1.0", name=f"预警规则 {index + 1}",
+                    periods=list(MONITORED), enabled=enabled)
+        rules.append(rule)
+        results.append(dict(source["results"][0], id=rule["id"]) if enabled else
+                       dict(id=rule["id"], status="disabled", delivery="已停用", traces=[]))
+    return dict(revision=revision, rules=rules, results=results, muted=False)
 
 
 def snapshot():
@@ -92,6 +106,8 @@ def preview(rule):
 
 
 settings = alerts()
+toggle_mode = False
+edit_lock = Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,6 +125,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
+        global settings, toggle_mode
+        if self.path == "/prepare-toggle":
+            with edit_lock:
+                settings = toggle_alerts(44)
+                toggle_mode = True
+            return self.reply({"revision": 44})
         if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3", "/alerts/preview?v=4"):
             return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
@@ -156,13 +178,25 @@ class Handler(BaseHTTPRequestHandler):
             if data != {}:
                 return self.reply({"error": "expected an empty object"}, 400)
             return self.reply({"message": "simulated"})
-        if data["revision"] != settings["revision"]:
-            return self.reply({"error": "revision"}, 409)
-        rules = data["rules"]
-        assert all(not r["enabled"] and r["allowLong"] != r["allowShort"] for r in rules)
-        results = [dict(id=r["id"], status="disabled", delivery="已停用", traces=[]) for r in rules]
-        settings.update(revision=settings["revision"] + 1, rules=rules, results=results)
-        self.reply(dict(settings, canEdit=True))
+        with edit_lock:
+            if data["revision"] != settings["revision"]:
+                return self.reply({"error": "revision"}, 409)
+            rules = data["rules"]
+            revision = settings["revision"] + 1
+            if toggle_mode:
+                expected = toggle_alerts(revision)
+                normalized = [{"version": "1.0", **r} for r in rules]
+                if revision not in (45, 46) or normalized != expected["rules"]:
+                    return self.reply({"error": "unexpected toggle edit"}, 422)
+                # Publish a complete snapshot in one assignment for concurrent GETs.
+                settings = expected
+                print(f"Toggle saved revision={revision} enabled={sum(r['enabled'] for r in rules)}", flush=True)
+            else:
+                assert all(not r["enabled"] and r["allowLong"] != r["allowShort"] for r in rules)
+                results = [dict(id=r["id"], status="disabled", delivery="已停用", traces=[]) for r in rules]
+                settings = dict(settings, revision=revision, rules=rules, results=results)
+            saved = settings
+        self.reply(dict(saved, canEdit=True))
 
     def do_GET(self):
         if self.path == "/health":
