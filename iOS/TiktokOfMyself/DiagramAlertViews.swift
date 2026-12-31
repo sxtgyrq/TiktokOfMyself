@@ -66,7 +66,6 @@ struct DiagramAlertPanel: View {
     let snapshot: DiagramAlertSnapshot?
     let offline: Bool
     let now: Date?
-    let authorize: (String) async throws -> Void
     let save: ([DiagramAlertRule], Int64) async throws -> Void
     let testSound: () async throws -> Void
     let focus: (DiagramAlertRule) -> Void
@@ -77,8 +76,6 @@ struct DiagramAlertPanel: View {
     @State private var original: DiagramAlertSnapshot?
     @State private var draft: [DiagramAlertRule] = []
     @State private var expanded: String?
-    @State private var code = ""
-    @State private var requestingEditor = false
     @State private var busy = false
     @State private var notice: String?
     @State private var prompt: Confirmation?
@@ -87,7 +84,7 @@ struct DiagramAlertPanel: View {
     private var editing: Bool { original != nil }
     private var changed: Bool { editing && original?.rules != draft }
     private var conflict: Bool { editing && snapshot != nil && original?.revision != snapshot?.revision }
-    private var authorized: Bool { !offline && snapshot?.canEdit == true && snapshot?.error == nil }
+    private var canEdit: Bool { !offline && snapshot?.canEdit == true && snapshot?.error == nil }
     private var compact: Bool { heightClass == .compact }
 
     var body: some View {
@@ -118,6 +115,13 @@ struct DiagramAlertPanel: View {
                                 #endif
                         } else if !offline, let snapshot, snapshot.error == nil {
                             status(snapshot)
+                                #if targetEnvironment(simulator)
+                                .onAppear {
+                                    if canEdit && ProcessInfo.processInfo.arguments.contains("--test-btc-alerts") {
+                                        try? Data().write(to: URL.documentsDirectory.appending(path: "alerts-ready"))
+                                    }
+                                }
+                                #endif
                         }
                     }
                     .font(.system(size: 13)).foregroundStyle(DiagramStyle.muted)
@@ -128,7 +132,7 @@ struct DiagramAlertPanel: View {
                 .onChange(of: expanded) { _, id in
                     if let id { reader.scrollTo(id, anchor: .top) }
                 }
-                .onChange(of: authorized) { _, value in
+                .onChange(of: canEdit) { _, value in
                     if !value { reader.scrollTo("access", anchor: .top) }
                 }
             }
@@ -139,17 +143,13 @@ struct DiagramAlertPanel: View {
         .disabled(busy)
         .interactiveDismissDisabled(busy || changed)
         .alert(item: $prompt) { confirmation($0) }
-        .onChange(of: authorized, initial: true) { _, ready in
-            guard ready, let snapshot else { return }
-            code = ""
-            #if targetEnvironment(simulator)
-            if !editing && ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
-                requestingEditor = true
+        #if targetEnvironment(simulator)
+        .onChange(of: canEdit, initial: true) { _, ready in
+            if ready, !editing, let snapshot, ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
+                begin(snapshot)
             }
-            #endif
-            if requestingEditor && !editing { begin(snapshot) }
-            requestingEditor = false
         }
+        #endif
     }
 
     private var header: some View {
@@ -173,7 +173,7 @@ struct DiagramAlertPanel: View {
             Spacer(minLength: 0)
             if busy {
                 ProgressView()
-            } else if !editing, authorized, let snapshot {
+            } else if !editing, canEdit, let snapshot {
                 Button("编辑规则") { begin(snapshot) }.font(.subheadline.bold())
                     .foregroundStyle(DiagramStyle.blue).traceButton(false)
             }
@@ -191,7 +191,7 @@ struct DiagramAlertPanel: View {
             } else if let error = snapshot?.error {
                 Text(error).foregroundStyle(amber)
             } else if let snapshot {
-                if authorized {
+                if canEdit {
                     HStack {
                         Text(snapshot.muted ? "电脑已关闭推送" : "电脑持续监测，关闭独映后仍生效。")
                         Spacer(minLength: 0)
@@ -202,20 +202,8 @@ struct DiagramAlertPanel: View {
                                 .disabled(snapshot.muted || seconds > 0)
                         }.fixedSize()
                     }
-                } else if snapshot.mobileEditing == true {
-                    Text(editing ? "授权已失效，草稿已保留。请重新授权。" : "授权后可编辑规则和试音")
-                        .foregroundStyle(editing ? amber : DiagramStyle.text).fontWeight(.semibold)
-                    Text("请在监测电脑本机网页的「预警设置」中生成 8 位授权码。")
-                    HStack {
-                        SecureField("8 位授权码", text: $code)
-                            .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                            .privacySensitive().alertInput()
-                        Button("授权编辑", action: submitCode).traceButton(false)
-                            .foregroundStyle(DiagramStyle.blue).disabled(!validCode)
-                            .opacity(validCode ? 1 : 0.5)
-                    }
                 } else {
-                    Text("当前仅可查看。请更新监测电脑端以支持独映编辑预警。")
+                    Text("当前仅可查看。请更新监测电脑端并开启局域网模式。")
                 }
             } else { ProgressView("正在读取预警规则…") }
         }.id("access")
@@ -224,7 +212,7 @@ struct DiagramAlertPanel: View {
     private func status(_ snapshot: DiagramAlertSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if snapshot.rules.isEmpty {
-                Text(authorized ? "还没有预警规则，点「编辑规则」添加。" : "还没有预警规则。")
+                Text(canEdit ? "还没有预警规则，点「编辑规则」添加。" : "还没有预警规则。")
             } else {
                 Text("各周期须持续同向且无交点。重播不会发送通知。")
                 ForEach(snapshot.rules) { rule in
@@ -266,23 +254,13 @@ struct DiagramAlertPanel: View {
                 Button("保存设置", action: validate)
                     .foregroundStyle(DiagramStyle.background).padding(.horizontal, 12).frame(height: 36)
                     .background(DiagramStyle.blue, in: .rect(cornerRadius: 7))
-                    .disabled(!authorized || conflict).opacity(authorized && !conflict ? 1 : 0.45)
+                    .disabled(!canEdit || conflict).opacity(canEdit && !conflict ? 1 : 0.45)
             }
             .font(.system(size: 14, weight: .semibold)).foregroundStyle(DiagramStyle.blue)
             .padding(.horizontal, 12).padding(.vertical, compact ? 2 : 6)
         }.background(DiagramStyle.panel)
     }
 
-
-    private var validCode: Bool { code.utf8.count == 8 && code.utf8.allSatisfy { (48...57).contains($0) } }
-
-    private func submitCode() {
-        guard validCode, !busy, !offline, snapshot?.mobileEditing == true else { return }
-        let input = code
-        code = ""
-        requestingEditor = true
-        run { try await authorize(input) }
-    }
 
     private func begin(_ source: DiagramAlertSnapshot) {
         original = source
@@ -302,7 +280,7 @@ struct DiagramAlertPanel: View {
     }
 
     private func validate() {
-        guard authorized, !conflict else { return }
+        guard canEdit, !conflict else { return }
         notice = nil
         if let invalid = draft.first(where: { $0.inputError != nil }) {
             expanded = invalid.id
@@ -368,7 +346,7 @@ struct DiagramAlertPanel: View {
             title = "发送一次测试预警？"
             message = "Pushover 将发送高优先级 Bugle 通知，静音或勿扰时也可能响铃。"
             button = .default(Text("发送试音")) {
-                guard authorized, snapshot?.muted == false, Date() >= nextTest else { return }
+                guard canEdit, snapshot?.muted == false, Date() >= nextTest else { return }
                 run {
                     try await testSound()
                     nextTest = Date().addingTimeInterval(30)
@@ -381,7 +359,7 @@ struct DiagramAlertPanel: View {
     }
 
     private func commit() {
-        guard let original, authorized, !conflict else { return }
+        guard let original, canEdit, !conflict else { return }
         let rules = draft.map { rule in
             var copy = rule
             copy.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -402,7 +380,6 @@ struct DiagramAlertPanel: View {
             defer { busy = false }
             do { try await operation() }
             catch {
-                requestingEditor = false
                 notice = error.localizedDescription
             }
         }

@@ -38,8 +38,6 @@ struct DiagramView: View {
     @State private var retry = 0
     @State private var qr: UIImage?
     @State private var alerts: DiagramAlertSnapshot?
-    // Scoped to this chart. Never put edit credentials in the QR, URL or saved address.
-    @State private var editToken: String?
     @State private var alertGeneration = 0
     @State private var alertsUnavailable = false
     @State private var showingAlerts = false
@@ -98,7 +96,7 @@ struct DiagramView: View {
         .sheet(isPresented: $sharing) { sharePanel }
         .sheet(isPresented: $showingAlerts) {
             DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
-                              authorize: authorizeAlerts, save: saveAlerts, testSound: testAlertSound) { rule in
+                              save: saveAlerts, testSound: testAlertSound) { rule in
                 showingAlerts = false
                 focusRule(rule)
             }
@@ -150,7 +148,6 @@ struct DiagramView: View {
     @MainActor private func applyAlerts(_ next: DiagramAlertSnapshot) {
         let old = active
         let revised = alerts?.revision != next.revision
-        if next.canEdit != true { editToken = nil }
         if next != alerts { alerts = next }
         alertsUnavailable = false
         if revised {
@@ -173,24 +170,15 @@ struct DiagramView: View {
         #endif
     }
 
-    @MainActor private func authorizeAlerts(_ code: String) async throws {
-        let token = try await api.authorizeAlerts(code)
-        let next = try await api.alerts(token: token)
-        guard next.canEdit == true else { throw DiagramEditError.authorization }
-        alertGeneration += 1
-        editToken = token
-        applyAlerts(next)
-    }
-
     @MainActor private func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64) async throws {
-        guard let token = editToken else { throw DiagramEditError.authorization }
+        guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
         do {
-            let next = try await api.saveAlerts(rules, revision: revision, token: token)
+            let next = try await api.saveAlerts(rules, revision: revision)
             alertGeneration += 1
             applyAlerts(next)
         } catch {
             // A stale revision must be resolved by the user, never retried as a write.
-            if let current = try? await api.alerts(token: token) {
+            if let current = try? await api.alerts() {
                 alertGeneration += 1
                 applyAlerts(current)
             }
@@ -199,22 +187,16 @@ struct DiagramView: View {
     }
 
     @MainActor private func testAlertSound() async throws {
-        guard let token = editToken else { throw DiagramEditError.authorization }
-        try await api.testAlertSound(token: token)
+        guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
+        try await api.testAlertSound()
     }
 
-    // Never let a poll started before authorization or a save overwrite its response.
+    // Never let a poll started before a save overwrite its response.
     @MainActor private func pollAlerts() async {
-        #if targetEnvironment(simulator)
-        if api.base == DiagramAPI.simulatorFixture.base &&
-            ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
-            editToken = try? await api.authorizeAlerts("01234567")
-        }
-        #endif
         while !Task.isCancelled {
             let generation = alertGeneration
             do {
-                let next = try await api.alerts(token: editToken)
+                let next = try await api.alerts()
                 try Task.checkCancellation()
                 if generation == alertGeneration { applyAlerts(next) }
             } catch {

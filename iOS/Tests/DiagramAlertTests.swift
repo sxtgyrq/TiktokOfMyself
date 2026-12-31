@@ -1,6 +1,6 @@
 import Foundation
 
-// Compile with DiagramAPI.swift and DiagramAlerts.swift. No server or notification is used.
+// DIAGRAM_FIXTURE uses only the local simulator service. No real notifications are sent.
 @main
 struct DiagramAlertTests {
     static func main() async throws {
@@ -15,15 +15,8 @@ struct DiagramAlertTests {
     #if DIAGRAM_FIXTURE
     private static func checkEditor() async throws {
         let api = DiagramAPI.simulatorFixture
-        let original = try await api.alerts()
-        precondition(original.canEdit == false && original.mobileEditing == true)
-        do {
-            _ = try await api.authorizeAlerts("11111111")
-            preconditionFailure("incorrect code accepted")
-        } catch DiagramEditError.message(_) {}
-        let token = try await api.authorizeAlerts("01234567")
-        let view = try await api.alerts(token: token)
-        precondition(view.canEdit == true)
+        let view = try await api.alerts()
+        precondition(view.canEdit == true && view.rules.count == 1)
         var rule = view.rules[0]
         rule.name = "测试做空"
         rule.allowLong = false
@@ -31,18 +24,22 @@ struct DiagramAlertTests {
         rule.minutes = 59
         rule.periods = Array(1...60)
         rule.enabled = false
-        let next = try await api.saveAlerts([rule], revision: view.revision, token: token)
-        precondition(next.revision > view.revision && next.rules == [rule])
-        let reloaded = try await api.alerts(token: token)
-        precondition(reloaded.rules == [rule])
+        let next = try await api.saveAlerts([rule], revision: view.revision)
+        precondition(next.canEdit == true && next.revision == view.revision + 1 && next.rules == [rule])
+        let reloaded = try await api.alerts()
+        precondition(reloaded == next)
         do {
-            _ = try await api.saveAlerts([], revision: view.revision, token: token)
+            _ = try await api.saveAlerts([], revision: view.revision)
             preconditionFailure("stale edit accepted")
         } catch DiagramEditError.conflict {}
-        try await api.testAlertSound(token: token)
-        let cleared = try await api.saveAlerts([], revision: next.revision, token: token)
-        precondition(cleared.rules.isEmpty)
-        print("Temporary authorization, 60-period save, readback, conflict, test sound and clear passed")
+        try await api.testAlertSound()
+        let afterTest = try await api.alerts()
+        precondition(afterTest == next)
+        let cleared = try await api.saveAlerts([], revision: next.revision)
+        precondition(cleared.rules.isEmpty && cleared.results.isEmpty && cleared.revision == next.revision + 1)
+        let afterClear = try await api.alerts()
+        precondition(afterClear == cleared && afterClear.canEdit == true)
+        print("Direct LAN editing, 60-period save, readback, conflict, test sound and clear passed")
     }
     #endif
 
@@ -64,6 +61,7 @@ struct DiagramAlertTests {
          ]}]}
         """
         let snapshot = try DiagramAlertSnapshot.decode(Data(json.utf8))
+        precondition(snapshot.canEdit == false)
         precondition(snapshot.rules.count == 1 && snapshot.results[0].id == snapshot.rules[0].id)
         let traces = snapshot.results[0].traces
         let end = ISO8601DateFormatter().date(from: "2025-01-02T05:00:00Z")!
@@ -84,7 +82,7 @@ struct DiagramAlertTests {
         }
         let empty = Data(#"{"revision":0,"muted":true,"rules":[],"results":[]}"#.utf8)
         let initial = try DiagramAlertSnapshot.decode(empty)
-        precondition(initial.muted && initial.rules.isEmpty)
+        precondition(initial.muted && initial.rules.isEmpty && initial.canEdit != true)
     }
 
     private static func checkPaths() {

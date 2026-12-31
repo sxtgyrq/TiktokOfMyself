@@ -86,12 +86,12 @@ jobs:
           container=$(xcrun simctl get_app_container "$device" com.sxtgyrq.TiktokOfMyself data)
           for screen in focused alerts editor; do
             xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram "--test-btc-$screen"
-            if [[ "$screen" = editor ]]; then
+            if [[ "$screen" = editor || "$screen" = alerts ]]; then
               for i in {1..60}; do
-                if [[ -f "$container/Documents/editor-ready" ]]; then break; fi
+                if [[ -f "$container/Documents/$screen-ready" ]]; then break; fi
                 sleep 1
               done
-              test -f "$container/Documents/editor-ready"
+              test -f "$container/Documents/$screen-ready"
               sleep 4
             else
               sleep 10

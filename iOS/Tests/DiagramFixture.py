@@ -33,7 +33,7 @@ def alerts():
             trace.update(crossing=(end - timedelta(minutes=15)).isoformat(), crossingValue=0.5)
         traces.append(trace)
     result = dict(id=rule["id"], status="missing", delivery="等待完整数据", traces=traces)
-    return dict(revision=1, rules=[rule], results=[result], muted=False, canEdit=False, mobileEditing=True)
+    return dict(revision=1, rules=[rule], results=[result], muted=False)
 
 
 def snapshot():
@@ -62,12 +62,12 @@ def snapshot():
 
 
 settings = alerts()
-token = "A" * 64
 
 
 class Handler(BaseHTTPRequestHandler):
     def allowed(self):
-        return self.headers.get("Authorization") == "Bearer " + token
+        return (self.headers.get("X-Diagram-Alert") == "1"
+                and "Origin" not in self.headers and "Authorization" not in self.headers)
 
     def reply(self, obj, status=200):
         payload = json.dumps(obj, separators=(",", ":")).encode()
@@ -79,16 +79,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.headers.get("X-Diagram-Alert") != "1" or self.headers.get_content_type() != "application/json":
-            return self.reply({"error": "header"}, 403)
-        if self.path == "/alerts/pair?v=3" and data == {"code": "01234567"}:
-            return self.reply({"token": token})
+        if self.path not in ("/alerts?v=3", "/alerts/test?v=3"):
+            return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
             return self.reply({"error": "permission"}, 403)
+        if self.headers.get_content_type() != "application/json":
+            return self.reply({"error": "content type"}, 415)
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/alerts/test?v=3":
+            if data != {}:
+                return self.reply({"error": "expected an empty object"}, 400)
             return self.reply({"message": "simulated"})
-        if self.path != "/alerts?v=3" or data["revision"] != settings["revision"]:
+        if data["revision"] != settings["revision"]:
             return self.reply({"error": "revision"}, 409)
         rules = data["rules"]
         assert all(not r["enabled"] and r["allowLong"] != r["allowShort"] for r in rules)
