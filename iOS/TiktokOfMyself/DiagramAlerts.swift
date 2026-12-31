@@ -18,9 +18,10 @@ enum DiagramEditError: LocalizedError {
 extension DiagramAPI {
     private struct Edit: Encodable { let revision: Int64; let rules: [DiagramAlertRule] }
     private struct Problem: Decodable { let error: String }
+    private enum PreviewError: Error { case tryLegacy }
 
-    private func alertRequest(_ path: String, body: Data? = nil) async throws -> Data {
-        let url = base.appending(path: path).appending(queryItems: [URLQueryItem(name: "v", value: "3")])
+    private func alertRequest(_ path: String, body: Data? = nil, version: String = "3") async throws -> Data {
+        let url = base.appending(path: path).appending(queryItems: [URLQueryItem(name: "v", value: version)])
         var request = URLRequest(url: url)
         request.setValue("1", forHTTPHeaderField: "X-Diagram-Alert")
         if let body {
@@ -31,8 +32,12 @@ extension DiagramAPI {
         }
         let preview = path == "alerts/preview"
         let (data, response) = try await (preview ? Self.previewSession : Self.session).data(for: request)
-        if preview, response.url == url, (response as? HTTPURLResponse)?.statusCode == 404 {
-            throw DiagramEditError.message("请先将监测电脑更新到支持「查找匹配位置」的版本。")
+        if preview, response.url == url, let status = (response as? HTTPURLResponse)?.statusCode {
+            // Earlier monitors reject a newer query version before decoding the draft.
+            if version == "4", status == 403 || status == 404 { throw PreviewError.tryLegacy }
+            if status == 404 {
+                throw DiagramEditError.message("请先将监测电脑更新到支持「查找匹配位置」的版本。")
+            }
         }
         guard response.url == url, let http = response as? HTTPURLResponse,
               http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
@@ -40,6 +45,9 @@ extension DiagramAPI {
         if http.statusCode == 403 { throw DiagramEditError.readOnly }
         guard http.statusCode == 200 else {
             let problem = try? JSONDecoder().decode(Problem.self, from: data)
+            if preview, http.statusCode == 422 {
+                throw DiagramEditError.message(problem?.error ?? "电脑未接受试算参数，请检查模拟规则。")
+            }
             throw DiagramEditError.message(problem?.error ?? "电脑未接受请求，请检查服务版本和网络。")
         }
         return data
@@ -69,15 +77,93 @@ extension DiagramAPI {
             throw DiagramEditError.message("请检查追溯时长、方向和监测周期。")
         }
         let body = try JSONEncoder().encode(["rule": rule])
-        let data = try await alertRequest("alerts/preview", body: body)
+        let data: Data
+        let legacy: Bool
+        do {
+            data = try await alertRequest("alerts/preview", body: body, version: "4")
+            legacy = false
+        } catch PreviewError.tryLegacy {
+            try Task.checkCancellation()
+            data = try await alertRequest("alerts/preview", body: body)
+            legacy = true
+        }
         try Task.checkCancellation()
-        return try DiagramAlertPreview.decode(data, rule: rule)
+        return try DiagramAlertPreview.decode(data, rule: rule, legacy: legacy)
     }
 }
 
 /// Read-only snapshot for one draft. The monitor makes every alert decision;
 /// the client only aligns its raw scores for plotting.
 struct DiagramAlertPreview {
+    // These hypothetical prices and outcomes come only from the monitor's replay.
+    struct SimulationRules: Decodable {
+        struct Side: Decodable {
+            enum Entry: String, Decodable {
+                case high, low, opening = "open"
+
+                var title: String {
+                    switch self {
+                    case .high: return "最高价"
+                    case .low: return "最低价"
+                    case .opening: return "开盘价"
+                    }
+                }
+            }
+
+            let entryPrice: Entry
+            let takeProfitNumerator, takeProfitDenominator, liquidationExponent: Decimal
+
+            var valid: Bool {
+                [takeProfitNumerator, takeProfitDenominator, liquidationExponent]
+                    .allSatisfy { $0.isFinite && $0 > 0 }
+            }
+            var takeProfitFormula: String { "P × \(takeProfitNumerator)/\(takeProfitDenominator)" }
+            var liquidationFormula: String {
+                "P × (\(takeProfitDenominator)/\(takeProfitNumerator))^\(liquidationExponent)"
+            }
+        }
+
+        let version, ruleType: String
+        let long, short: Side
+
+        func side(isLong: Bool) -> Side { isLong ? long : short }
+
+        // Only the first v4 monitors returned simulation results without the rule snapshot.
+        static let original = Self(
+            version: "1.0", ruleType: "priceRatio",
+            long: Side(entryPrice: .high, takeProfitNumerator: 46, takeProfitDenominator: 45,
+                       liquidationExponent: Decimal(6) / 10),
+            short: Side(entryPrice: .low, takeProfitNumerator: 45, takeProfitDenominator: 46,
+                        liquidationExponent: Decimal(6) / 10)
+        )
+    }
+
+    enum Outcome: String, Decodable, CaseIterable {
+        case takeProfit, liquidation, untouched = "open", pending, missing, ambiguous
+    }
+
+    struct SimulationSummary: Decodable {
+        let takeProfit, liquidation, open, pending, missing, ambiguous: Int
+
+        subscript(outcome: Outcome) -> Int {
+            switch outcome {
+            case .takeProfit: return takeProfit
+            case .liquidation: return liquidation
+            case .untouched: return open
+            case .pending: return pending
+            case .missing: return missing
+            case .ambiguous: return ambiguous
+            }
+        }
+    }
+
+    struct Simulation: Decodable {
+        let status: Outcome
+        let entryPrice, takeProfitPrice, liquidationPrice: Double?
+        let exitTime, missingTime: Date?
+        let exitHigh, exitLow: Double?
+    }
+
     struct Match: Decodable, Identifiable {
         var id: Date { time }
         let time: Date
@@ -85,6 +171,7 @@ struct DiagramAlertPreview {
         let durationMinutes: Int
         let ongoing, incomplete: Bool
         let traces: [DiagramAlertTrace]
+        let simulation: Simulation?
     }
 
     private struct Payload: Decodable {
@@ -95,6 +182,9 @@ struct DiagramAlertPreview {
         }
         let start, end: Date
         let total: Int
+        let matchLimit: Int?
+        let simulationRules: SimulationRules?
+        let simulationSummary: SimulationSummary?
         let dailyAverage: Double
         let shortestMinutes, longestMinutes, averageMinutes: Double?
         let coveredMinutes, windowMinutes: Int
@@ -104,7 +194,9 @@ struct DiagramAlertPreview {
     }
 
     let start, end: Date
-    let total: Int
+    let total, matchLimit: Int
+    let simulationRules: SimulationRules?
+    let simulationSummary: SimulationSummary?
     let dailyAverage: Double
     let shortestMinutes, longestMinutes, averageMinutes: Double?
     let coveredMinutes, windowMinutes: Int
@@ -112,21 +204,44 @@ struct DiagramAlertPreview {
     let matches: [Match]
     let series: [Int: [DiagramPoint]]
 
-    static func decode(_ data: Data, rule: DiagramAlertRule) throws -> Self {
+    static func decode(_ data: Data, rule: DiagramAlertRule, legacy: Bool = false) throws -> Self {
         guard data.count <= 12 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             try DiagramSnapshot.beijing(decoder.singleValueContainer().decode(String.self))
         }
-        let p = try decoder.decode(Payload.self, from: data)
+        let p: Payload
+        do {
+            p = try decoder.decode(Payload.self, from: data)
+        } catch DecodingError.dataCorrupted(let context) where context.codingPath.first?.stringValue == "simulationRules" {
+            throw DiagramEditError.message("无法识别电脑返回的模拟规则，请检查规则或更新独映。")
+        }
         let invalid = URLError(.cannotParseResponse)
+        // Only old v3 monitors may omit the limit. v4 always supplies the current setting.
+        let limit = p.matchLimit ?? (legacy ? 10 : 0)
         guard p.windowMinutes == 10080, p.end.timeIntervalSince(p.start) == 604800,
               (0...p.windowMinutes).contains(p.coveredMinutes), (0...1).contains(p.coverage),
-              (0...p.windowMinutes).contains(p.total), p.matches.count == min(p.total, 10),
+              (1...p.windowMinutes).contains(limit), !legacy || limit == 10,
+              (0...p.windowMinutes).contains(p.total),
+              p.matches.count == min(p.total, limit),
               p.dailyAverage >= 0, (1...10080).contains(rule.minutes),
               !rule.periods.isEmpty, rule.allowLong != rule.allowShort,
               Set(rule.periods).count == rule.periods.count,
               rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else { throw invalid }
+        var rules = p.simulationRules
+        if let supplied = rules {
+            guard supplied.version == "1.0", supplied.ruleType == "priceRatio",
+                  supplied.long.valid, supplied.short.valid else {
+                throw DiagramEditError.message("电脑返回的模拟规则版本或参数不受支持，请检查规则或更新独映。")
+            }
+        } else if !legacy && (p.simulationSummary != nil || p.matches.contains(where: { $0.simulation != nil })) {
+            rules = .original
+        }
+        if let summary = p.simulationSummary {
+            let counts = Outcome.allCases.map { summary[$0] }
+            guard counts.allSatisfy({ (0...p.total).contains($0) }),
+                  counts.reduce(0, +) == p.total else { throw invalid }
+        }
         var previous = p.end.addingTimeInterval(60)
         for match in p.matches {
             guard match.time >= p.start, match.time < previous, match.time <= p.end,
@@ -138,6 +253,14 @@ struct DiagramAlertPreview {
                       $0.status == match.direction && $0.isValid(lookback: rule.minutes) &&
                       $0.end <= match.time && match.time.timeIntervalSince($0.end) < Double($0.minutes * 60)
                   }) else { throw invalid }
+            if let s = match.simulation {
+                let prices = [s.entryPrice, s.takeProfitPrice, s.liquidationPrice, s.exitHigh, s.exitLow]
+                guard prices.compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 > 0 }),
+                      [s.exitTime, s.missingTime].compactMap({ $0 }).allSatisfy({
+                          $0 >= match.time && $0 <= p.end
+                      }) else { throw invalid }
+                if let high = s.exitHigh, let low = s.exitLow, low > high { throw invalid }
+            }
             previous = match.time
         }
 
@@ -154,7 +277,8 @@ struct DiagramAlertPreview {
             series[sample.minutes, default: []].append(DiagramPoint(end: sample.end, l5: sample.l5, s5: sample.s5))
         }
         DiagramPeriods.addExtras(to: &series, start: lower, hours: hours)
-        return Self(start: p.start, end: p.end, total: p.total, dailyAverage: p.dailyAverage,
+        return Self(start: p.start, end: p.end, total: p.total, matchLimit: limit,
+                    simulationRules: rules, simulationSummary: p.simulationSummary, dailyAverage: p.dailyAverage,
                     shortestMinutes: p.shortestMinutes, longestMinutes: p.longestMinutes,
                     averageMinutes: p.averageMinutes, coveredMinutes: p.coveredMinutes,
                     windowMinutes: p.windowMinutes, coverage: p.coverage, matches: p.matches, series: series)

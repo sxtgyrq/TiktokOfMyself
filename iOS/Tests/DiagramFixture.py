@@ -109,17 +109,49 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3"):
+        if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3", "/alerts/preview?v=4"):
             return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
             return self.reply({"error": "permission"}, 403)
         if self.headers.get_content_type() != "application/json":
             return self.reply({"error": "content type"}, 415)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/alerts/preview?v=3":
+        if self.path.startswith("/alerts/preview?"):
             assert set(data) == {"rule"} and data["rule"]["allowLong"] != data["rule"]["allowShort"]
+            rule = data["rule"]
+            modern = self.path == "/alerts/preview?v=4"
+            if modern and rule["name"] in ("legacy403", "legacy404", "error422"):
+                return self.reply({"error": "fixture failure"}, int(rule["name"][-3:]))
+            result = preview(rule)
+            if modern and rule["name"] != "missingLimit":
+                result["matchLimit"] = 7 if rule["name"] == "limit7" else 20
+                result["simulationSummary"] = dict(takeProfit=1, liquidation=0, open=0, pending=0,
+                                                   missing=1, ambiguous=0)
+                first, second = result["matches"]
+                rules = dict(version="1.0", ruleType="priceRatio",
+                             long=dict(entryPrice="high", takeProfitNumerator=46,
+                                       takeProfitDenominator=45, liquidationExponent=0.6),
+                             short=dict(entryPrice="low", takeProfitNumerator=45,
+                                        takeProfitDenominator=46, liquidationExponent=0.6))
+                if rule["name"] == "customRatio":
+                    rules["long"].update(entryPrice="open", takeProfitNumerator=47.5,
+                                         takeProfitDenominator=46.5, liquidationExponent=0.75)
+                    rules["short"].update(entryPrice="high", takeProfitNumerator=45.5,
+                                          takeProfitDenominator=46.5, liquidationExponent=0.4)
+                if rule["name"] != "originalV4":
+                    result["simulationRules"] = rules
+                side = rules["long" if rule["allowLong"] else "short"]
+                ratio = side["takeProfitNumerator"] / side["takeProfitDenominator"]
+                first["simulation"] = dict(
+                    status="takeProfit", entryPrice=46000, takeProfitPrice=46000 * ratio,
+                    liquidationPrice=46000 * ratio ** -side["liquidationExponent"], missingTime=None,
+                    exitTime=(datetime.fromisoformat(first["time"]) + timedelta(minutes=42)).isoformat(),
+                    exitHigh=47100 if rule["allowLong"] else 45600,
+                    exitLow=46500 if rule["allowLong"] else 44900,
+                )
+                second["simulation"] = dict(status="missing", missingTime=second["time"])
             print("Served read-only draft preview", flush=True)
-            return self.reply(preview(data["rule"]))
+            return self.reply(result)
         if self.path == "/alerts/test?v=3":
             if data != {}:
                 return self.reply({"error": "expected an empty object"}, 400)

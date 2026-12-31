@@ -5,6 +5,7 @@ import Foundation
 struct DiagramAlertTests {
     static func main() async throws {
         try validatePayload()
+        try validatePreviewLimits()
         checkPaths()
         #if DIAGRAM_FIXTURE
         try await checkEditor()
@@ -25,6 +26,16 @@ struct DiagramAlertTests {
         draft.allowShort = true
         draft.enabled = false
         let trial = try await api.preview(draft)
+        precondition(trial.matchLimit == 20)
+        precondition(trial.simulationRules?.version == "1.0")
+        precondition(trial.simulationRules?.short.entryPrice == .low)
+        precondition(trial.simulationSummary?.takeProfit == 1 && trial.simulationSummary?.missing == 1)
+        let first = trial.matches[0], second = trial.matches[1]
+        precondition(first.simulation?.status == .takeProfit && first.simulation?.entryPrice == 46000)
+        precondition(first.simulation?.exitTime == first.time.addingTimeInterval(42 * 60))
+        precondition(first.simulation?.exitLow == 44900 && first.simulation?.exitHigh == 45600)
+        precondition(second.simulation?.status == .missing && second.simulation?.missingTime == second.time)
+        precondition(second.simulation?.entryPrice == nil)
         precondition(trial.total == 2 && trial.matches.count == 2 && trial.coverage == 0.9375)
         precondition(trial.matches[0].time > trial.matches[1].time)
         precondition(trial.matches[0].direction == "short" && trial.matches[0].durationMinutes == 36)
@@ -33,6 +44,35 @@ struct DiagramAlertTests {
             precondition(trace.end.timeIntervalSince(trace.start) == 59 * 60)
             precondition(trial.series[trace.minutes]!.contains { $0.end == trace.end && $0.s5 > $0.l5 })
         }
+        var probe = draft
+        probe.periods = [1]
+        for (name, limit) in [("legacy403", 10), ("legacy404", 10), ("limit7", 7)] {
+            probe.name = name
+            let result = try await api.preview(probe)
+            precondition(result.matchLimit == limit && result.matches.count == 2)
+            if limit == 10 {
+                precondition(result.simulationSummary == nil && result.matches[0].simulation == nil)
+                precondition(result.simulationRules == nil)
+            }
+        }
+        probe.name = "customRatio"
+        let custom = try await api.preview(probe)
+        precondition(custom.simulationRules?.short.entryPrice == .high)
+        precondition(custom.simulationRules?.short.liquidationFormula == "P × (46.5/45.5)^0.4")
+        probe.name = "originalV4"
+        let original = try await api.preview(probe)
+        precondition(original.simulationRules?.short.takeProfitFormula == "P × 45/46")
+        // v3 would succeed in these scenarios. A fallback would hide a real failure.
+        probe.name = "error422"
+        do {
+            _ = try await api.preview(probe)
+            preconditionFailure("invalid simulation rules accepted")
+        } catch DiagramEditError.message(let message) {
+            precondition(message == "fixture failure")
+        }
+        probe.name = "missingLimit"
+        let rejected = try? await api.preview(probe)
+        precondition(rejected == nil)
         let afterTrial = try await api.alerts()
         precondition(view == afterTrial)
         print("Unsaved, disabled preview with all 60 periods and unchanged server rules passed")
@@ -60,6 +100,100 @@ struct DiagramAlertTests {
         print("Direct LAN editing, 60-period save, readback, conflict, test sound and clear passed")
     }
     #endif
+
+    private static func validatePreviewLimits() throws {
+        let rule = DiagramAlertRule(id: String(repeating: "a", count: 32), name: "预警",
+                                    periods: [1], minutes: 1, allowLong: true, allowShort: false, enabled: false)
+        func decode(_ total: Int, _ count: Int, _ limit: Int?, legacy: Bool = false,
+                    summary: [String: Int]? = nil, simulations: [[String: Any]] = [],
+                    rules: [String: Any]? = nil) throws -> DiagramAlertPreview {
+            var matches = [[String: Any]]()
+            for i in 0..<count {
+                let hour = String(format: "2025-01-07T%02d", 23 - i)
+                let time = hour + ":30:00"
+                let trace: [String: Any] = ["minutes": 1, "start": hour + ":29:00", "end": time,
+                                            "status": "long", "l5": 0.7, "s5": 0.3]
+                matches.append(["time": time, "direction": "long", "durationMinutes": 1,
+                                "ongoing": false, "incomplete": false, "traces": [trace]])
+                if i < simulations.count { matches[i]["simulation"] = simulations[i] }
+            }
+            var payload: [String: Any] = [
+                "start": "2025-01-01T00:00:00", "end": "2025-01-08T00:00:00",
+                "total": total, "dailyAverage": Double(total) / 7, "coveredMinutes": 10080,
+                "windowMinutes": 10080, "coverage": 1, "matches": matches, "points": []
+            ]
+            if let limit { payload["matchLimit"] = limit }
+            if let summary { payload["simulationSummary"] = summary }
+            if let rules { payload["simulationRules"] = rules }
+            return try DiagramAlertPreview.decode(JSONSerialization.data(withJSONObject: payload), rule: rule, legacy: legacy)
+        }
+        for (total, count, limit) in [(14, 14, 20), (30, 20, 20), (30, 21, 21), (5, 1, 1), (0, 0, 10080)] {
+            let result = try decode(total, count, limit)
+            precondition(result.matches.count == count && result.matchLimit == limit && result.total == total)
+        }
+        for limit in [nil, 10] as [Int?] {
+            let old = try decode(14, 10, limit, legacy: true)
+            precondition(old.matches.count == 10 && old.matchLimit == 10)
+        }
+        precondition((try? decode(14, 14, 20, legacy: true)) == nil)
+        precondition((try? decode(14, 10, 20, legacy: true)) == nil)
+        precondition((try? decode(14, 10, nil)) == nil)
+        precondition((try? decode(14, 10, 20)) == nil)
+        precondition((try? decode(21, 21, 20)) == nil)
+        precondition((try? decode(0, 0, 0)) == nil)
+        precondition((try? decode(0, 0, 10081)) == nil)
+
+        // Week-wide counts need not equal the counts in the limited list.
+        let summary = ["takeProfit": 2, "liquidation": 1, "open": 1, "pending": 1, "missing": 1, "ambiguous": 1]
+        let simulations: [[String: Any]] = [
+            ["status": "pending", "entryPrice": NSNull(), "exitTime": NSNull()],
+            ["status": "open", "entryPrice": 45000, "takeProfitPrice": 46000, "liquidationPrice": 44410.47],
+            ["status": "ambiguous", "exitTime": "2025-01-07T21:30:00", "exitHigh": 46200, "exitLow": 44400],
+            ["status": "missing", "missingTime": "2025-01-07T20:31:00"],
+            ["status": "liquidation", "exitTime": "2025-01-07T19:30:00"],
+            ["status": "takeProfit", "exitTime": "2025-01-07T19:45:00"]
+        ]
+        let sample = try decode(7, 6, 6, summary: summary, simulations: simulations)
+        precondition(sample.simulationRules?.long.entryPrice == .high)
+        precondition(sample.simulationRules?.long.liquidationFormula == "P × (45/46)^0.6")
+        let customRules: [String: Any] = [
+            "version": "1.0", "ruleType": "priceRatio",
+            "long": ["entryPrice": "open", "takeProfitNumerator": 47.5,
+                     "takeProfitDenominator": 46.5, "liquidationExponent": 0.75] as [String: Any],
+            "short": ["entryPrice": "high", "takeProfitNumerator": 45.5,
+                      "takeProfitDenominator": 46.5, "liquidationExponent": 0.4] as [String: Any]
+        ]
+        let custom = try decode(7, 6, 6, summary: summary, simulations: simulations, rules: customRules)
+        let long = custom.simulationRules?.side(isLong: true)
+        precondition(long?.entryPrice == .opening && long?.takeProfitFormula == "P × 47.5/46.5")
+        precondition(long?.liquidationFormula == "P × (46.5/47.5)^0.75")
+        precondition(custom.simulationRules?.side(isLong: false).entryPrice == .high)
+        for key in ["version", "ruleType"] {
+            var unsupported = customRules
+            unsupported[key] = "unknown"
+            precondition((try? decode(7, 6, 6, summary: summary, rules: unsupported)) == nil)
+        }
+        for key in ["entryPrice", "takeProfitNumerator", "takeProfitDenominator", "liquidationExponent"] {
+            var invalid = customRules
+            var side = customRules["long"] as! [String: Any]
+            side[key] = 0
+            if key == "entryPrice" { side[key] = "close" }
+            invalid["long"] = side
+            precondition((try? decode(7, 6, 6, summary: summary, rules: invalid)) == nil)
+        }
+        precondition(sample.simulationSummary?[.takeProfit] == 2)
+        precondition(sample.matches.compactMap { $0.simulation?.status } ==
+                     [.pending, .untouched, .ambiguous, .missing, .liquidation, .takeProfit])
+        precondition(sample.matches[0].simulation?.entryPrice == nil)
+        precondition(sample.matches[1].simulation?.liquidationPrice == 44410.47)
+        precondition(sample.matches[2].simulation?.exitTime == sample.matches[2].time)
+        precondition((try? decode(8, 6, 6, summary: summary)) == nil)
+        precondition((try? decode(1, 1, 1, simulations: [["status": "unknown"]])) == nil)
+        precondition((try? decode(1, 1, 1, simulations: [["status": "open", "entryPrice": -1]])) == nil)
+        precondition((try? decode(1, 1, 1, simulations: [
+            ["status": "missing", "missingTime": "2025-01-07T23:29:00"]
+        ])) == nil)
+    }
 
     private static func validatePayload() throws {
         let json = """

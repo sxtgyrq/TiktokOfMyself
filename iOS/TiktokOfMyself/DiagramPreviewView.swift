@@ -1,5 +1,46 @@
 import SwiftUI
 
+private extension DiagramAlertPreview.Outcome {
+    var title: String {
+        switch self {
+        case .takeProfit: return "止盈"
+        case .liquidation: return "模拟爆仓"
+        case .untouched: return "尚未触及"
+        case .pending: return "待收线"
+        case .missing: return "行情缺失"
+        case .ambiguous: return "顺序不明"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .takeProfit: return DiagramStyle.long
+        case .liquidation: return DiagramStyle.short
+        case .untouched: return DiagramStyle.blue
+        case .pending: return DiagramStyle.muted
+        case .missing, .ambiguous: return .orange
+        }
+    }
+}
+
+private func simulationPrice(_ value: Double) -> String {
+    value.formatted(.number.precision(.fractionLength(2)))
+}
+
+private struct SimulationFormula: View {
+    let rules: DiagramAlertPreview.SimulationRules
+    let isLong: Bool
+
+    var body: some View {
+        let side = rules.side(isLong: isLong)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(isLong ? "做多" : "做空")以触发当分钟的\(side.entryPrice.title)为 P。")
+            Text("止盈　\(side.takeProfitFormula)")
+            Text("模拟爆仓　\(side.liquidationFormula)")
+        }.monospacedDigit().fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Holds a single immutable draft snapshot. Closing this presentation simply
 /// reveals the original editor and live chart, including their scroll positions.
 struct DiagramPreviewView: View {
@@ -83,16 +124,20 @@ struct DiagramPreviewView: View {
                     Text("有 \(data.windowMinutes - data.coveredMinutes) 分钟缺少完整数据，含追溯所需的历史点。匹配次数和持续时长可能不完整。")
                         .font(.caption).foregroundStyle(.orange)
                 }
+                if let rules = data.simulationRules {
+                    simulationOverview(data, rules: rules)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("最近 \(data.matches.count) 次 · 上限 \(data.matchLimit) 次").font(.headline)
+                    if !data.matches.isEmpty {
+                        Text("点击查看当时走势").font(.caption).foregroundStyle(DiagramStyle.muted)
+                    }
+                }
                 if data.matches.isEmpty {
                     Text(data.coveredMinutes == 0 ? "数据不足，暂时无法判断。" : "有完整数据的时段内未找到匹配。")
                         .padding(.vertical, 20).frame(maxWidth: .infinity)
                 } else {
-                    HStack {
-                        Text("最近 \(data.matches.count) 次").font(.headline)
-                        Spacer()
-                        Text("点击查看当时走势").font(.caption).foregroundStyle(DiagramStyle.muted)
-                    }
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(data.matches) { match in
                             NavigationLink(value: match.time) { row(match) }
                             if match.time != data.matches.last?.time { Divider() }
@@ -121,6 +166,40 @@ struct DiagramPreviewView: View {
             .background(DiagramStyle.panel, in: .rect(cornerRadius: 12))
     }
 
+    private func simulationOverview(_ data: DiagramAlertPreview, rules: DiagramAlertPreview.SimulationRules) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("历史模拟 · 近 7 天").font(.headline)
+            if let summary = data.simulationSummary {
+                Text("统计全部 \(data.total) 次匹配").font(.caption).foregroundStyle(DiagramStyle.muted)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 78, maximum: 126))], spacing: 10) {
+                    ForEach(DiagramAlertPreview.Outcome.allCases, id: \.self) { status in
+                        VStack(spacing: 2) {
+                            Text(status.title).font(.caption)
+                            Text("\(summary[status]) 次").font(.headline.monospacedDigit())
+                        }
+                        .foregroundStyle(status.tint)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(status.tint.opacity(0.08), in: .rect(cornerRadius: 8))
+                    }
+                }
+            }
+            DisclosureGroup("模拟开仓与判定规则 · v\(rules.version)") {
+                VStack(alignment: .leading, spacing: 6) {
+                    SimulationFormula(rules: rules, isLong: rule.allowLong)
+                    Text("触发当分钟收完后，从该根开始逐分钟检查最高价和最低价。每次匹配独立观察至首次触线或回放结束，预警失效不会提前结束模拟。")
+                    Text("同一分钟触及两线记为顺序不明。开仓分钟未完结时待收线，缺行情时中断判断。时间均为北京时间，价格单位为 USDT。")
+                    Text("仅供历史回放，不代表实际成交，不影响实时预警。")
+                }
+                .font(.caption).foregroundStyle(DiagramStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+            }
+        }
+        .padding(12)
+        .background(DiagramStyle.panel, in: .rect(cornerRadius: 12))
+    }
+
     private func minutes(_ value: Double?) -> String {
         guard let value else { return "—" }
         return value.formatted(.number.precision(.fractionLength(0...1))) + " 分"
@@ -135,19 +214,93 @@ struct DiagramPreviewView: View {
 
     private func row(_ match: DiagramAlertPreview.Match) -> some View {
         let long = match.direction == "long"
-        return HStack(spacing: 10) {
-            Text(DiagramStyle.date.string(from: match.time)).monospacedDigit()
-                .foregroundStyle(DiagramStyle.text)
-            Text(long ? "做多" : "做空").bold().foregroundStyle(long ? DiagramStyle.long : DiagramStyle.short)
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("\(match.durationMinutes) 分钟").foregroundStyle(DiagramStyle.text)
-                if match.incomplete { Text("有缺口").font(.caption).foregroundStyle(.orange) }
-                if match.ongoing { Text("持续中").font(.caption).foregroundStyle(DiagramStyle.blue) }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text(DiagramStyle.date.string(from: match.time)).monospacedDigit()
+                    .foregroundStyle(DiagramStyle.text)
+                Text(long ? "做多" : "做空").bold().foregroundStyle(long ? DiagramStyle.long : DiagramStyle.short)
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(match.durationMinutes) 分钟").foregroundStyle(DiagramStyle.text)
+                    if match.incomplete { Text("有缺口").font(.caption).foregroundStyle(.orange) }
+                    if match.ongoing { Text("持续中").font(.caption).foregroundStyle(DiagramStyle.blue) }
+                }
+                Image(systemName: "chevron.right").font(.caption)
             }
-            Image(systemName: "chevron.right").font(.caption)
+            if let s = match.simulation {
+                HStack(spacing: 6) {
+                    Text(s.status.title).bold().foregroundStyle(s.status.tint)
+                    Spacer(minLength: 0)
+                    if let entry = s.entryPrice {
+                        Text("模拟开仓 \(simulationPrice(entry))").foregroundStyle(DiagramStyle.muted)
+                    }
+                }.font(.caption.monospacedDigit())
+            }
         }.lineLimit(1).minimumScaleFactor(0.75)
-            .frame(minHeight: 48).padding(.vertical, 3).contentShape(Rectangle())
+            .frame(minHeight: 48).padding(.vertical, 5).contentShape(Rectangle())
+    }
+}
+
+private struct DiagramSimulationSheet: View {
+    let match: DiagramAlertPreview.Match
+    let simulation: DiagramAlertPreview.Simulation
+    let rules: DiagramAlertPreview.SimulationRules?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("历史模拟 · 北京时间") {
+                    LabeledContent(match.direction == "long" ? "做多" : "做空",
+                                   value: DiagramStyle.date.string(from: match.time))
+                    LabeledContent("模拟结果") {
+                        Text(simulation.status.title).bold().foregroundStyle(simulation.status.tint)
+                    }
+                }
+                if let rules {
+                    Section("模拟规则 · v\(rules.version)") {
+                        SimulationFormula(rules: rules, isLong: match.direction == "long").font(.footnote)
+                    }
+                }
+                if let entry = simulation.entryPrice {
+                    Section("价格 · USDT") {
+                        LabeledContent("模拟开仓", value: simulationPrice(entry))
+                        if let price = simulation.takeProfitPrice {
+                            LabeledContent("止盈线", value: simulationPrice(price))
+                        }
+                        if let price = simulation.liquidationPrice {
+                            LabeledContent("模拟爆仓线", value: simulationPrice(price))
+                        }
+                    }
+                }
+                if let time = simulation.exitTime {
+                    Section("首次触及的 1 分钟 K 线") {
+                        LabeledContent("开盘时间", value: DiagramStyle.date.string(from: time))
+                        if let high = simulation.exitHigh { LabeledContent("最高价", value: simulationPrice(high)) }
+                        if let low = simulation.exitLow { LabeledContent("最低价", value: simulationPrice(low)) }
+                    }
+                }
+                if let time = simulation.missingTime {
+                    LabeledContent("首根缺失 K 线", value: DiagramStyle.date.string(from: time))
+                }
+                Section {
+                    switch simulation.status {
+                    case .pending: Text("触发当分钟尚未完结，暂时没有模拟开仓价。")
+                    case .missing: Text("行情不连续，模拟在第一根缺失的 K 线处中断。")
+                    case .ambiguous: Text("同一根 K 线触及两线，分钟数据无法判断先后。")
+                    case .untouched: Text("截至回放结束，两条价格线均未触及。")
+                    case .takeProfit, .liquidation: Text("按分钟高低价判定首次触线。所列时间为这一分钟的开始时间。")
+                    }
+                    Text("仅供历史回放，不代表实际成交，不影响实时预警。")
+                }.font(.footnote).foregroundStyle(DiagramStyle.muted)
+            }
+            .monospacedDigit()
+            .navigationTitle("模拟明细").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -166,6 +319,7 @@ private struct DiagramMatchView: View {
     @State private var focused: Int?
     @State private var topPeriod: Int?
     @State private var replay = 0
+    @State private var showSimulation = false
 
     init(data: DiagramAlertPreview, match: DiagramAlertPreview.Match, rule: DiagramAlertRule) {
         self.data = data
@@ -188,6 +342,23 @@ private struct DiagramMatchView: View {
     var body: some View {
         VStack(spacing: 0) {
             tools
+            if let simulation = match.simulation {
+                Button {
+                    showSimulation = true
+                } label: {
+                    HStack {
+                        Text("历史模拟 · \(simulation.status.title)").foregroundStyle(simulation.status.tint)
+                        Spacer()
+                        Text("查看明细")
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.caption.bold()).padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(DiagramStyle.panel).contentShape(Rectangle())
+                }
+                .sheet(isPresented: $showSimulation) {
+                    DiagramSimulationSheet(match: match, simulation: simulation, rules: data.simulationRules)
+                }
+            }
             Divider()
             DiagramPlots(series: data.series, periods: focused.map { [$0] } ?? rule.periods.sorted(by: >),
                          start: window.start, end: window.end, split: true, showL5: true, showS5: true,
