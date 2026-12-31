@@ -1,30 +1,5 @@
 import SwiftUI
 
-struct DiagramFilters {
-    var selected = Set(DiagramPeriods.base)
-    var split = true
-    var long = true
-    var short = true
-    var descending = false
-    var expanded = false
-    var showCycles = false
-    var visible: [Int] { ordered(DiagramPeriods.all).filter { selected.contains($0) } }
-    var extraCount: Int { selected.subtracting(DiagramPeriods.base).count }
-    var activeExtras: [Int] { showCycles ? DiagramPeriods.cycles : DiagramPeriods.extra }
-
-    func ordered(_ group: [Int]) -> [Int] { descending ? Array(group.reversed()) : group }
-
-    mutating func focus(_ minutes: Int) {
-        let regular = DiagramPeriods.base.contains(minutes)
-        if !regular { showCycles = DiagramPeriods.cycles.contains(minutes) }
-        selected = selected == [minutes] ? Set(regular ? DiagramPeriods.base : activeExtras) : [minutes]
-    }
-
-    mutating func toggle(_ minutes: Int) {
-        if !selected.insert(minutes).inserted { selected.remove(minutes) }
-    }
-}
-
 struct DiagramControls: View {
     @Binding var timeline: DiagramTimeline
     @Binding var filters: DiagramFilters

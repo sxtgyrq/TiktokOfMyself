@@ -27,9 +27,10 @@ struct DiagramView: View {
     let api: DiagramAPI
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
-    @State private var timeline = DiagramTimeline()
-    @State private var filters = DiagramFilters()
-    @State private var folded = false
+    @State private var timeline: DiagramTimeline
+    @State private var filters: DiagramFilters
+    @State private var folded: Bool
+    @State private var topPeriod: Int?
     @State private var sharing = false
     @State private var received: Date?
     @State private var problem: String?
@@ -42,10 +43,35 @@ struct DiagramView: View {
     @State private var alertsUnavailable = false
     @State private var showingAlerts = false
     @State private var selectedRule: String?
-    @State private var showTrace = true
+    @State private var showTrace: Bool
     @State private var replay = 0
     @State private var focusGeneration = 0
-    @State private var savedView: (filters: DiagramFilters, viewport: DiagramTimeline.Viewport)?
+    @State private var savedView: DiagramPreferences.Bookmark?
+
+    init(api: DiagramAPI, close: @escaping () -> Void) {
+        self.api = api
+        self.close = close
+        let display = DiagramPreferences.load(for: api.base)
+        _filters = State(initialValue: display.filters)
+        _folded = State(initialValue: display.folded)
+        _showTrace = State(initialValue: display.showTrace)
+        _selectedRule = State(initialValue: display.selectedRule)
+        _topPeriod = State(initialValue: display.topPeriod)
+        _savedView = State(initialValue: display.beforeFocus)
+        _timeline = State(initialValue: DiagramTimeline(preferences: display))
+    }
+
+    private var displayPreferences: DiagramPreferences {
+        DiagramPreferences(filters: filters, folded: folded, showTrace: showTrace, zoom: timeline.zoom,
+                           selectedRule: selectedRule, hours: timeline.hours, cursor: timeline.cursor,
+                           rightEdge: timeline.rememberedEdge, locked: timeline.locked,
+                           topPeriod: topPeriod, beforeFocus: savedView)
+    }
+
+    private func rememberDisplay() {
+        guard timeline.latest != nil else { return }
+        displayPreferences.save(for: api.base)
+    }
 
     private var enabled: [DiagramAlertRule] { alerts?.rules.filter(\.enabled) ?? [] }
     private var active: DiagramAlertRule? { enabled.first { $0.id == selectedRule } ?? enabled.first }
@@ -93,6 +119,9 @@ struct DiagramView: View {
         .buttonStyle(.plain)
         .tint(DiagramStyle.blue)
         .onAppear { qr = makeQR() }
+        .onChange(of: displayPreferences) { _, _ in rememberDisplay() }
+        .onChange(of: phase) { _, next in if next != .active { rememberDisplay() } }
+        .onDisappear { rememberDisplay() }
         .sheet(isPresented: $sharing) { sharePanel }
         .sheet(isPresented: $showingAlerts) {
             DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
@@ -116,6 +145,7 @@ struct DiagramView: View {
             do {
                 try await api.setHours(hours)
                 try Task.checkCancellation()
+                timeline.followServerHours()
                 timeline.cursor = nil
                 retry += 1
             } catch {
@@ -130,8 +160,19 @@ struct DiagramView: View {
     @MainActor private func poll() async {
         while !Task.isCancelled {
             do {
-                let data = try await api.snapshot()
+                var data = try await api.snapshot()
                 try Task.checkCancellation()
+                if let hours = timeline.historyNeeded(for: data.hours) {
+                    do {
+                        try await api.setHours(hours)
+                        try Task.checkCancellation()
+                        data = try await api.snapshot()
+                    } catch {
+                        if Task.isCancelled { return }
+                        rangeProblem = error.localizedDescription
+                    }
+                    try Task.checkCancellation()
+                }
                 timeline.update(data)
                 api.rememberIfValid(data)
                 received = Date()
@@ -152,8 +193,9 @@ struct DiagramView: View {
         alertsUnavailable = false
         if revised {
             if let current = active {
+                let resumingFocus = old == nil && selectedRule == current.id
                 selectedRule = current.id
-                if savedView != nil && old != current { focusRule(current) }
+                if savedView != nil && !resumingFocus && old != current { focusRule(current) }
             } else {
                 selectedRule = nil
                 restoreView()
@@ -166,9 +208,39 @@ struct DiagramView: View {
             if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") {
                 showingAlerts = true
             }
+            if args.contains("--test-btc-save") || args.contains("--test-btc-restored") {
+                checkRelaunch(saving: args.contains("--test-btc-save"))
+            }
         }
         #endif
     }
+
+    #if targetEnvironment(simulator)
+    // Two separate simulator launches. Only the first alters the view. Persistence
+    // uses exactly the same change handlers as a normal interaction.
+    private func checkRelaunch(saving: Bool) {
+        guard api.base == DiagramAPI.simulatorFixture.base else { return }
+        let sample: Set<Int> = [60, 59, 48, 30, 15, 1]
+        let cursor = timeline.end.addingTimeInterval(-12 * 3600)
+        if saving {
+            restoreView()
+            filters.selected = sample
+            filters.descending = false
+            filters.showCycles = true
+            topPeriod = 30
+            showTrace = false
+            timeline.scale(to: 4)
+            timeline.seek(to: 0.5)
+            timeline.cursor = cursor
+            timeline.toggleLock()
+        }
+        guard filters.selected == sample, !filters.descending, filters.showCycles, !showTrace,
+              timeline.locked, timeline.zoom == 4, timeline.cursor == cursor,
+              timeline.visibleEnd == cursor.addingTimeInterval(3 * 3600) else { return }
+        let flag = saving ? "save-ready" : "restored-ready"
+        try? Data().write(to: URL.documentsDirectory.appending(path: flag))
+    }
+    #endif
 
     @MainActor private func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64) async throws {
         guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
@@ -229,7 +301,10 @@ struct DiagramView: View {
     }
 
     private func focusRule(_ rule: DiagramAlertRule) {
-        if savedView == nil { savedView = (filters, timeline.viewport) }
+        if savedView == nil {
+            savedView = .init(filters: filters, viewport: timeline.viewport, showTrace: showTrace, topPeriod: topPeriod)
+        }
+        topPeriod = nil
         selectedRule = rule.id
         filters.selected = Set(rule.periods)
         filters.expanded = false
@@ -247,6 +322,8 @@ struct DiagramView: View {
         guard let prior = savedView else { return }
         savedView = nil
         filters = prior.filters
+        showTrace = prior.showTrace
+        topPeriod = prior.topPeriod
         timeline.restore(prior.viewport)
         focusGeneration += 1
     }
@@ -260,7 +337,7 @@ struct DiagramView: View {
                      end: timeline.visibleEnd, split: filters.split, showL5: filters.long, showS5: filters.short,
                      locked: timeline.locked, toggleLock: { timeline.toggleLock() },
                      focus: { filters.focus($0) }, pan: { timeline.pan(by: $0) }, zoom: timeline.zoom,
-                     cursor: $timeline.cursor, traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
+                     cursor: $timeline.cursor, topPeriod: $topPeriod, traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
                          offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor))
             .id(focusGeneration)
     }

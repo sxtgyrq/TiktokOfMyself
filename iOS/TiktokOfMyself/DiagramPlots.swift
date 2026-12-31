@@ -16,6 +16,7 @@ struct DiagramPlots: View {
     let pan: (Double) -> Void
     let zoom: Double
     @Binding var cursor: Date?
+    @Binding var topPeriod: Int?
     let traces: [Int: DiagramAlertTrace]
     let replay: Int
     let footer: DiagramFooter
@@ -48,6 +49,7 @@ struct DiagramPlots: View {
                             footer
                         }
                     }
+                    .scrollPosition(id: split ? $topPeriod : .constant(nil), anchor: .top)
                     .id(split ? periods : periods.map { -$0 })
                     .onChange(of: replay) { _, _ in
                         // Only an explicit replay may scroll to an off-screen rule.
@@ -100,6 +102,7 @@ struct DiagramPlots: View {
                 .onDisappear { appearedRows.remove(minutes) }
             }
         }
+        .scrollTargetLayout()
     }
 
     @ViewBuilder private func mergedChart(_ scale: PlotScale, room: CGFloat) -> some View {

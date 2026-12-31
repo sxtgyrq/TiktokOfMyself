@@ -23,7 +23,8 @@ jobs:
             iOS/Tests/DiagramAPITests.swift -o "$RUNNER_TEMP/check-diagram"
           "$RUNNER_TEMP/check-diagram"
           xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
-            iOS/TiktokOfMyself/DiagramTimeline.swift iOS/Tests/DiagramTimelineTests.swift \
+            iOS/TiktokOfMyself/DiagramPreferences.swift iOS/TiktokOfMyself/DiagramTimeline.swift \
+            iOS/Tests/DiagramTimelineTests.swift \
             -o "$RUNNER_TEMP/check-timeline"
           "$RUNNER_TEMP/check-timeline"
           python3 iOS/Tests/DiagramFixture.py >"$RUNNER_TEMP/diagram-edit.log" 2>&1 &
@@ -84,9 +85,9 @@ jobs:
           grep -q 'Served alert rules' "$log"
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
           container=$(xcrun simctl get_app_container "$device" com.sxtgyrq.TiktokOfMyself data)
-          for screen in focused alerts editor; do
+          for screen in focused alerts editor save restored; do
             xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram "--test-btc-$screen"
-            if [[ "$screen" = editor || "$screen" = alerts ]]; then
+            if [[ "$screen" != focused ]]; then
               for i in {1..60}; do
                 if [[ -f "$container/Documents/$screen-ready" ]]; then break; fi
                 sleep 1
@@ -112,5 +113,7 @@ jobs:
             focused.png
             alerts.png
             editor.png
+            save.png
+            restored.png
             reuse.png
           retention-days: 14

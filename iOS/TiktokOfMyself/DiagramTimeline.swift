@@ -9,7 +9,31 @@ struct DiagramTimeline {
     private(set) var zoom = 1.0
     private(set) var locked = false
     private var rightEdge: Date?
+    private var restoredHours: Int?
     var cursor: Date?
+
+    init(preferences: DiagramPreferences = DiagramPreferences()) {
+        hours = preferences.hours ?? 24
+        zoom = preferences.zoom
+        rightEdge = preferences.rightEdge
+        cursor = preferences.cursor
+        locked = preferences.locked
+        restoredHours = preferences.hours
+    }
+
+    // A shorter view fits in the data already supplied by the monitor. Request
+    // extra history only on entry, never on every poll or foreground transition.
+    func historyNeeded(for serverHours: Int) -> Int? {
+        guard latest == nil, let restoredHours, restoredHours > serverHours else { return nil }
+        return restoredHours
+    }
+
+    mutating func followServerHours() { restoredHours = nil }
+
+    var rememberedEdge: Date? {
+        guard latest != nil else { return rightEdge }
+        return zoom > 1 && (locked || cursor != nil || !following) ? visibleEnd : nil
+    }
 
     var duration: TimeInterval { Double(hours * 3600) }
     var start: Date { end.addingTimeInterval(-duration) }
@@ -23,14 +47,14 @@ struct DiagramTimeline {
     var following: Bool { rightEdge == nil }
 
     // Bookmark just the viewport. Live samples continue to arrive while a rule is focused.
-    struct Viewport {
+    struct Viewport: Codable, Equatable {
         let hours: Int
         let zoom: Double
         let rightEdge: Date?
         let cursor: Date?
     }
 
-    var viewport: Viewport { Viewport(hours: hours, zoom: zoom, rightEdge: rightEdge, cursor: cursor) }
+    var viewport: Viewport { Viewport(hours: hours, zoom: zoom, rightEdge: rememberedEdge, cursor: cursor) }
 
     mutating func focusTrace(minutes: Int, longestPeriod: Int) {
         guard !locked, latest != nil, minutes > 0, longestPeriod > 0 else { return }
@@ -43,13 +67,31 @@ struct DiagramTimeline {
     mutating func restore(_ view: Viewport) {
         guard !locked, hours == view.hours else { return }
         zoom = view.zoom
-        move(to: view.rightEdge ?? end)
-        cursor = view.cursor.flatMap { (visibleStart...visibleEnd).contains($0) ? $0 : nil }
+        rightEdge = view.rightEdge
+        cursor = view.cursor
+        recoverViewport()
+    }
+
+    private mutating func recoverViewport() {
+        if let edge = rightEdge, edge > start && edge <= end {
+            move(to: edge)
+        } else {
+            rightEdge = nil
+        }
+        guard let cursor else { return }
+        if cursor < start || cursor > end {
+            rightEdge = nil
+            self.cursor = end
+        } else if cursor < visibleStart || cursor > visibleEnd {
+            move(to: min(end, cursor.addingTimeInterval(span / 2)))
+        }
     }
 
     mutating func update(_ data: DiagramSnapshot) {
+        let first = latest == nil
+        if let previous = latest, previous.hours != data.hours { followServerHours() }
         latest = data
-        if locked {
+        if locked && !first {
             // Backfill holes, but never let the moving server window evict a locked point.
             for (minutes, incoming) in data.series {
                 let old = series[minutes] ?? []
@@ -60,15 +102,19 @@ struct DiagramTimeline {
             }
             return
         }
-        if hours != data.hours {
-            hours = data.hours
+        let displayed = min(restoredHours ?? data.hours, data.hours)
+        if first {
+            hours = displayed
+        } else if hours != displayed {
+            hours = displayed
             zoom = 1
             rightEdge = nil
             cursor = nil
         }
         end = Date(timeIntervalSince1970: floor(data.now.timeIntervalSince1970 / 60) * 60)
         series = data.series
-        if let cursor, cursor < visibleStart || cursor > visibleEnd { self.cursor = nil }
+        // A pinned instant takes precedence over auto-scrolling, including on reconnect.
+        if first || cursor != nil { recoverViewport() }
     }
 
     mutating func toggleLock() {

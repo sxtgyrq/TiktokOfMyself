@@ -1,6 +1,6 @@
 import Foundation
 
-// Run with DiagramTimeline.swift and DiagramAPI.swift, no camera or network required.
+// Foundation-only checks. No camera, network or personal app settings are used.
 @main
 struct DiagramTimelineTests {
     static func main() {
@@ -9,7 +9,190 @@ struct DiagramTimelineTests {
         frozenBackfill()
         changedServerWindow()
         traceFocus()
-        print("Diagram navigation, zoom anchors, locked backfill and window changes passed")
+        displayPreferences()
+        restoredViewport()
+        restoredLock()
+        print("Diagram navigation, zoom anchors, locked backfill, window changes and preference recovery passed")
+    }
+
+    private static func displayPreferences() {
+        let suite = "DiagramTimelineTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = URL(string: "http://192.168.1.33:26388/")!
+        let other = URL(string: "http://192.168.1.33:26389/")!
+        func reopen() -> DiagramPreferences {
+            DiagramPreferences.load(for: server, in: UserDefaults(suiteName: suite)!)
+        }
+
+        let initial = reopen()
+        let f = initial.filters
+        precondition(f.descending && f.split && f.long && f.short && !f.expanded && !f.showCycles)
+        precondition(initial.zoom == 1 && !initial.folded && initial.showTrace)
+        precondition(initial.hours == nil && initial.selectedRule == nil)
+        precondition(initial.topPeriod == nil && !initial.locked && initial.cursor == nil && initial.rightEdge == nil)
+        precondition(f.visible == [60, 30, 20, 15, 12, 10, 6, 5, 4, 3, 2, 1])
+        precondition(f.ordered(DiagramPeriods.base) == f.visible)
+        precondition(f.ordered(DiagramPeriods.extra) == [48, 45, 40, 36, 32, 24, 18, 16, 9, 8])
+        let cycles = (1...60).reversed().filter { 1440 % $0 != 0 }
+        precondition(cycles.count == 38 && f.ordered(DiagramPeriods.cycles) == cycles)
+
+        var chosen = initial
+        chosen.filters.descending = false
+        chosen.filters.selected = [60, 8, 59, 1, 45, 7]
+        chosen.filters.split = false
+        chosen.filters.long = false
+        chosen.filters.expanded = true
+        chosen.filters.showCycles = true
+        chosen.zoom = 14
+        chosen.folded = true
+        chosen.showTrace = false
+        chosen.selectedRule = String(repeating: "a", count: 32)
+        chosen.hours = 168
+        chosen.locked = true
+        chosen.topPeriod = 45
+        chosen.rightEdge = at(-60)
+        chosen.cursor = at(-120)
+        let before = DiagramTimeline.Viewport(hours: 168, zoom: 4, rightEdge: at(-300), cursor: at(-480))
+        chosen.beforeFocus = .init(filters: f, viewport: before, showTrace: true, topPeriod: 30)
+        chosen.save(for: server, in: defaults)
+        let restored = reopen()
+        precondition(restored == chosen && restored.filters.visible == [1, 7, 8, 45, 59, 60])
+        precondition(restored.filters.activeExtras == DiagramPeriods.cycles)
+        precondition(DiagramPreferences.load(for: other, in: defaults) == initial)
+        var chart = DiagramTimeline(preferences: restored)
+        precondition(chart.historyNeeded(for: 96) == 168)
+        chart.update(snapshot(15, hours: 168))
+        precondition(chart.locked && chart.zoom == 14 && chart.cursor == at(-120))
+        precondition(chart.visibleStart == at(-780) && chart.visibleEnd == at(-60))
+        precondition(chart.historyNeeded(for: 96) == nil)
+
+        chosen.filters.long = true
+        chosen.filters.short = false
+        chosen.filters.split = true
+        chosen.filters.descending = true
+        chosen.zoom = 24
+        chosen.hours = 6
+        chosen.selectedRule = nil
+        chosen.locked = false
+        chosen.topPeriod = nil
+        chosen.rightEdge = nil
+        chosen.cursor = nil
+        chosen.beforeFocus = nil
+        chosen.save(for: server, in: defaults)
+        precondition(reopen() == chosen && reopen().filters.visible == [60, 59, 45, 8, 7, 1])
+
+        // Keep valid choices even if a restored value is out of range.
+        chosen.filters.selected = [-1, 0, 15, 61]
+        chosen.topPeriod = 45
+        chosen.filters.long = false
+        chosen.zoom = 25
+        chosen.hours = 169
+        chosen.save(for: server, in: defaults)
+        let repaired = reopen()
+        precondition(repaired.filters.visible == [15] && repaired.filters.long && repaired.filters.short)
+        precondition(repaired.topPeriod == nil)
+        precondition(repaired.zoom == 1 && repaired.hours == nil && repaired.folded)
+        chosen.filters.selected = []
+        chosen.zoom = 0
+        chosen.hours = 5
+        chosen.save(for: server, in: defaults)
+        let empty = reopen()
+        precondition(empty.filters.selected.isEmpty && empty.zoom == 1 && empty.hours == nil)
+        chosen.filters.selected = [0, 61]
+        chosen.save(for: server, in: defaults)
+        precondition(reopen().filters.selected == Set(DiagramPeriods.base))
+    }
+
+    private static func restoredViewport() {
+        var prefs = DiagramPreferences()
+        prefs.hours = 24
+        prefs.zoom = 4
+        prefs.rightEdge = at(-120)
+        prefs.cursor = at(-240)
+        var axis = DiagramTimeline(preferences: prefs)
+        precondition(axis.historyNeeded(for: 6) == 24)
+        precondition(axis.historyNeeded(for: 24) == nil && axis.historyNeeded(for: 48) == nil)
+
+        // A wider server window must not stretch the remembered phone viewport.
+        axis.update(snapshot(0, hours: 48, closes: [-1500, -240, -120, 0]))
+        precondition(axis.hours == 24 && axis.start == at(-1440) && axis.zoom == 4)
+        precondition(!axis.following && axis.visibleStart == at(-480) && axis.visibleEnd == at(-120))
+        precondition(axis.cursor == at(-240) && axis.historyNeeded(for: 6) == nil)
+        axis.update(snapshot(5, hours: 48))
+        precondition(axis.visibleEnd == at(-120) && axis.cursor == at(-240))
+
+        // A later poll cannot reapply preferences after the user changes the view.
+        axis.seek(to: 1)
+        axis.scale(to: 8)
+        axis.cursor = at(0)
+        axis.update(snapshot(10, hours: 48))
+        precondition(axis.following && axis.zoom == 8 && axis.cursor == at(0))
+        precondition(axis.visibleStart == at(-170) && axis.visibleEnd == at(10))
+
+        // An expired saved cursor moves to the latest minute. Keep an absent cursor absent.
+        var expired = DiagramTimeline(preferences: prefs)
+        expired.update(snapshot(1440))
+        precondition(expired.zoom == 4 && expired.following && expired.cursor == expired.end)
+        precondition(expired.visibleStart == at(1080) && expired.visibleEnd == at(1440))
+        var noCursor = prefs
+        noCursor.cursor = nil
+        var unpinned = DiagramTimeline(preferences: noCursor)
+        unpinned.update(snapshot(1440))
+        precondition(unpinned.cursor == nil && unpinned.visibleEnd == unpinned.end)
+
+        // Even if only the cursor expired, the new endpoint must be visible.
+        var oldCursor = prefs
+        oldCursor.rightEdge = at(-1260)
+        oldCursor.cursor = at(-1500)
+        oldCursor.locked = true
+        var frozen = DiagramTimeline(preferences: oldCursor)
+        frozen.update(snapshot(0))
+        precondition(frozen.locked && frozen.zoom == 4 && frozen.cursor == frozen.end)
+        precondition(frozen.visibleEnd == at(0))
+        frozen.update(snapshot(30))
+        precondition(frozen.locked && frozen.end == at(0) && frozen.cursor == at(0))
+
+        noCursor.locked = true
+        var frozenUnpinned = DiagramTimeline(preferences: noCursor)
+        frozenUnpinned.update(snapshot(1440))
+        precondition(frozenUnpinned.locked && frozenUnpinned.cursor == nil)
+
+        prefs.rightEdge = nil
+        var live = DiagramTimeline(preferences: prefs)
+        live.update(snapshot(0))
+        precondition(live.following && live.cursor == at(-240))
+        precondition(live.rememberedEdge == at(0))
+        prefs.rightEdge = live.rememberedEdge
+        var pinned = DiagramTimeline(preferences: prefs)
+        pinned.update(snapshot(180))
+        precondition(pinned.visibleEnd == at(0) && pinned.cursor == at(-240))
+        live.cursor = nil
+        live.update(snapshot(180))
+        precondition(live.visibleEnd == at(180) && live.cursor == nil && live.rememberedEdge == nil)
+    }
+
+    private static func restoredLock() {
+        var prefs = DiagramPreferences()
+        prefs.hours = 24
+        prefs.locked = true
+        prefs.zoom = 4
+        prefs.rightEdge = at(-60)
+        prefs.cursor = at(-120)
+        var axis = DiagramTimeline(preferences: prefs)
+        axis.update(snapshot(0, closes: [-120]))
+        precondition(axis.locked && axis.end == at(0) && axis.series[60]?.count == 1)
+        axis.scale(to: 1)
+        axis.seek(to: 1)
+        axis.update(snapshot(60, closes: [-120, -60, 60]))
+        precondition(axis.locked && axis.end == at(0) && axis.cursor == at(-120))
+        precondition(axis.visibleStart == at(-420) && axis.visibleEnd == at(-60))
+        precondition(axis.series[60]?.map(\.end) == [at(-120), at(-60)])
+        axis.toggleLock()
+        precondition(!axis.locked && axis.end == at(60) && axis.series[60]?.last?.end == at(60))
+        axis.seek(to: 1)
+        axis.update(snapshot(90))
+        precondition(!axis.locked && axis.following && axis.visibleEnd == at(90) && axis.cursor == nil)
     }
 
     // Offsets in minutes from a fixed whole hour. The server clock also includes seconds.
@@ -97,7 +280,7 @@ struct DiagramTimelineTests {
         axis.scale(to: 8)
         precondition(axis.cursor == at(-810) && axis.visibleStart == at(-855) && axis.visibleEnd == at(-675))
         axis.update(snapshot(720)) // The old viewport now crosses the left edge of available data.
-        precondition(axis.visibleStart == at(-720) && axis.cursor == nil)
+        precondition(axis.visibleEnd == at(720) && axis.cursor == axis.end && axis.zoom == 8)
     }
 
     private static func frozenBackfill() {
