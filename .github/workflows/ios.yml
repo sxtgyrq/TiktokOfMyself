@@ -26,7 +26,11 @@ jobs:
             iOS/TiktokOfMyself/DiagramTimeline.swift iOS/Tests/DiagramTimelineTests.swift \
             -o "$RUNNER_TEMP/check-timeline"
           "$RUNNER_TEMP/check-timeline"
-          xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
+          python3 iOS/Tests/DiagramFixture.py >"$RUNNER_TEMP/diagram-edit.log" 2>&1 &
+          fixture=$!
+          trap 'kill "$fixture" 2>/dev/null || true; cat "$RUNNER_TEMP/diagram-edit.log"' EXIT
+          curl -fsS --retry 5 --retry-connrefused --retry-delay 1 http://127.0.0.1:26388/health
+          xcrun --sdk macosx swiftc -D DIAGRAM_FIXTURE -parse-as-library iOS/TiktokOfMyself/DiagramAPI.swift \
             iOS/TiktokOfMyself/DiagramAlerts.swift iOS/Tests/DiagramAlertTests.swift \
             -o "$RUNNER_TEMP/check-alerts"
           "$RUNNER_TEMP/check-alerts"
@@ -79,7 +83,7 @@ jobs:
           grep -q 'Served diagram snapshot' "$log"
           grep -q 'Served alert rules' "$log"
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
-          for screen in focused alerts; do
+          for screen in focused alerts editor; do
             xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram "--test-btc-$screen"
             sleep 5
             xcrun simctl io "$device" screenshot "$screen.png"
@@ -97,5 +101,6 @@ jobs:
             diagram.png
             focused.png
             alerts.png
+            editor.png
             reuse.png
           retention-days: 14

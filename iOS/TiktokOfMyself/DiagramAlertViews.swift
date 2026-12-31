@@ -66,51 +66,494 @@ struct DiagramAlertPanel: View {
     let snapshot: DiagramAlertSnapshot?
     let offline: Bool
     let now: Date?
+    let authorize: (String) async throws -> Void
+    let save: ([DiagramAlertRule], Int64) async throws -> Void
+    let testSound: () async throws -> Void
     let focus: (DiagramAlertRule) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    // The live status keeps polling. Only an explicit reset may rebase a draft.
+    @State private var original: DiagramAlertSnapshot?
+    @State private var draft: [DiagramAlertRule] = []
+    @State private var expanded: String?
+    @State private var code = ""
+    @State private var requestingEditor = false
+    @State private var busy = false
+    @State private var notice: String?
+    @State private var prompt: Confirmation?
+    @State private var nextTest = Date.distantPast
+
+    private var editing: Bool { original != nil }
+    private var changed: Bool { editing && original?.rules != draft }
+    private var conflict: Bool { editing && snapshot != nil && original?.revision != snapshot?.revision }
+    private var authorized: Bool { !offline && snapshot?.canEdit == true && snapshot?.error == nil }
+    private var compact: Bool { heightClass == .compact }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("预警状态").font(.headline)
-                    if let snapshot {
-                        Text("\(snapshot.rules.filter(\.enabled).count) / \(snapshot.rules.count) 组已启用" +
-                             (snapshot.muted ? " · 电脑已关闭推送" : ""))
-                            .font(.caption).foregroundStyle(DiagramStyle.muted)
+            header
+            Divider().overlay(DiagramStyle.border)
+            if let notice {
+                HStack {
+                    Text(notice).font(.caption).foregroundStyle(amber)
+                    Spacer(minLength: 0)
+                    Button { self.notice = nil } label: {
+                        Image(systemName: "xmark").frame(width: 28, height: 28)
+                    }.accessibilityLabel("关闭提示")
+                }.padding(.horizontal, 12)
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        access
+                        if editing {
+                            editor
+                        } else if !offline, let snapshot, snapshot.error == nil {
+                            status(snapshot)
+                        }
+                    }
+                    .font(.system(size: 13)).foregroundStyle(DiagramStyle.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .id(editing)
+                .onChange(of: expanded) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .top) }
+                }
+                .onChange(of: authorized) { _, value in
+                    if !value { reader.scrollTo("access", anchor: .top) }
+                }
+            }
+            if editing { footer }
+        }
+        .background(DiagramStyle.background.ignoresSafeArea())
+        .foregroundStyle(DiagramStyle.text).buttonStyle(.plain)
+        .disabled(busy)
+        .interactiveDismissDisabled(busy || changed)
+        .alert(item: $prompt) { confirmation($0) }
+        .onChange(of: authorized, initial: true) { _, ready in
+            guard ready, let snapshot else { return }
+            code = ""
+            #if targetEnvironment(simulator)
+            if !editing && ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
+                requestingEditor = true
+            }
+            #endif
+            if requestingEditor && !editing { begin(snapshot) }
+            requestingEditor = false
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            if editing {
+                Button { leave(close: false) } label: {
+                    Image(systemName: "chevron.left").frame(width: 30, height: 34)
+                }.foregroundStyle(DiagramStyle.blue).accessibilityLabel("返回预警状态")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(editing ? "编辑预警" : "预警状态").font(.headline)
+                if editing {
+                    Text("\(draft.count) / 12 组" + (changed ? " · 未保存" : ""))
+                        .font(.caption).foregroundStyle(changed ? amber : DiagramStyle.muted)
+                } else if let snapshot {
+                    Text("\(snapshot.rules.filter(\.enabled).count) / \(snapshot.rules.count) 组已启用" +
+                         (snapshot.muted ? " · 推送已关闭" : ""))
+                        .font(.caption).foregroundStyle(DiagramStyle.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            if busy {
+                ProgressView()
+            } else if !editing, authorized, let snapshot {
+                Button("编辑规则") { begin(snapshot) }.font(.subheadline.bold())
+                    .foregroundStyle(DiagramStyle.blue).traceButton(false)
+            }
+            Button { leave(close: true) } label: {
+                Image(systemName: "xmark").frame(width: 34, height: 34).diagramBorder()
+            }.foregroundStyle(DiagramStyle.blue).accessibilityLabel("关闭")
+        }.padding(.horizontal, 12).padding(.vertical, compact ? 4 : 10).background(DiagramStyle.panel)
+    }
+
+    private var access: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if offline {
+                Text(editing ? "电脑离线，草稿仍在本页。恢复连接后再保存。" : "无法获取预警状态，请检查电脑端图表服务。")
+                    .foregroundStyle(amber)
+            } else if let error = snapshot?.error {
+                Text(error).foregroundStyle(amber)
+            } else if let snapshot {
+                if authorized {
+                    HStack {
+                        Text(snapshot.muted ? "电脑已关闭推送" : "电脑持续监测，关闭独映后仍生效。")
+                        Spacer(minLength: 0)
+                        TimelineView(.periodic(from: .now, by: 1)) { clock in
+                            let seconds = max(0, Int(ceil(nextTest.timeIntervalSince(clock.date))))
+                            Button(seconds > 0 ? "\(seconds) 秒后再试" : "测试预警声音") { prompt = .test }
+                                .foregroundStyle(DiagramStyle.blue).traceButton(false)
+                                .disabled(snapshot.muted || seconds > 0)
+                        }.fixedSize()
+                    }
+                } else if snapshot.mobileEditing == true {
+                    Text(editing ? "授权已失效，草稿已保留。请重新授权。" : "授权后可编辑规则和试音")
+                        .foregroundStyle(editing ? amber : DiagramStyle.text).fontWeight(.semibold)
+                    Text("请在监测电脑本机网页的「预警设置」中生成 8 位授权码。")
+                    HStack {
+                        SecureField("8 位授权码", text: $code)
+                            .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                            .privacySensitive().alertInput()
+                        Button("授权编辑", action: submitCode).traceButton(false)
+                            .foregroundStyle(DiagramStyle.blue).disabled(!validCode)
+                            .opacity(validCode ? 1 : 0.5)
+                    }
+                } else {
+                    Text("当前仅可查看。请更新监测电脑端以支持独映编辑预警。")
+                }
+            } else { ProgressView("正在读取预警规则…") }
+        }.id("access")
+    }
+
+    private func status(_ snapshot: DiagramAlertSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if snapshot.rules.isEmpty {
+                Text(authorized ? "还没有预警规则，点「编辑规则」添加。" : "还没有预警规则。")
+            } else {
+                Text("各周期须持续同向且无交点。重播不会发送通知。")
+                ForEach(snapshot.rules) { rule in
+                    if let result = snapshot.results.first(where: { $0.id == rule.id }) {
+                        RuleStatusCard(rule: rule, result: result, now: now) { focus(rule) }
                     }
                 }
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: 34, height: 34).diagramBorder()
-                }.foregroundStyle(DiagramStyle.blue).accessibilityLabel("关闭")
-            }.padding(.horizontal, 15).padding(.vertical, 12).background(DiagramStyle.panel)
-            Divider().overlay(DiagramStyle.border)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if offline {
-                        Text("无法获取当前预警状态，请检查电脑端的图表服务。").foregroundStyle(amber)
-                    } else if let error = snapshot?.error {
-                        Text(error).foregroundStyle(amber)
-                    } else if let snapshot {
-                        if snapshot.rules.isEmpty {
-                            Text("还没有预警规则，请在监测电脑的网页中设置。")
-                        } else {
-                            Text("各周期须持续同向且无交点。电脑负责监测和推送，手机只读，重播不会发送通知。")
-                            ForEach(snapshot.rules) { rule in
-                                if let result = snapshot.results.first(where: { $0.id == rule.id }) {
-                                    RuleStatusCard(rule: rule, result: result, now: now) { focus(rule) }
-                                }
-                            }
-                            Text("北京时间 · 满足时显示最新完结时间，有交点时显示最近交点时间，缺数据时显示缺失时间。")
-                        }
-                    } else { ProgressView("正在读取预警规则…") }
-                }
-                .font(.system(size: 12)).foregroundStyle(DiagramStyle.muted)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                Text("北京时间 · 满足时显示最新完结时间，有交点时显示最近交点时间，缺数据时显示缺失时间。")
             }
-        }.background(DiagramStyle.background.ignoresSafeArea())
-            .foregroundStyle(DiagramStyle.text).buttonStyle(.plain)
+        }.font(.system(size: 12))
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("各周期从各自最新完结点向前追溯，须持续同向且无交点。保存后电脑才会应用修改。")
+            if draft.isEmpty { Text("没有规则。保存空列表会停止全部预警。").foregroundStyle(amber) }
+            ForEach($draft) { $rule in
+                let id = rule.id
+                AlertRuleEditor(rule: $rule, open: expanded == id,
+                                toggle: { expanded = expanded == id ? nil : id },
+                                remove: { prompt = .remove(id) })
+                    .id(id)
+            }
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 4) {
+            Divider().overlay(DiagramStyle.border)
+            if conflict {
+                Text("电脑上的规则已更改。请先重置载入最新规则，再重新编辑。")
+                    .font(.caption).foregroundStyle(amber).padding(.horizontal, 12)
+            }
+            HStack(spacing: 12) {
+                Button("＋ 新增", action: addRule).disabled(draft.count >= 12)
+                Button("清空") { prompt = .clear }.foregroundStyle(DiagramStyle.short).disabled(draft.isEmpty)
+                Spacer(minLength: 0)
+                Button("重置") { prompt = .reset }.disabled(offline || snapshot == nil || snapshot?.error != nil)
+                Button("保存设置", action: validate)
+                    .foregroundStyle(DiagramStyle.background).padding(.horizontal, 12).frame(height: 36)
+                    .background(DiagramStyle.blue, in: .rect(cornerRadius: 7))
+                    .disabled(!authorized || conflict).opacity(authorized && !conflict ? 1 : 0.45)
+            }
+            .font(.system(size: 14, weight: .semibold)).foregroundStyle(DiagramStyle.blue)
+            .padding(.horizontal, 12).padding(.vertical, compact ? 2 : 6)
+        }.background(DiagramStyle.panel)
+    }
+
+
+    private var validCode: Bool { code.utf8.count == 8 && code.utf8.allSatisfy { (48...57).contains($0) } }
+
+    private func submitCode() {
+        guard validCode, !busy, !offline, snapshot?.mobileEditing == true else { return }
+        let input = code
+        code = ""
+        requestingEditor = true
+        run { try await authorize(input) }
+    }
+
+    private func begin(_ source: DiagramAlertSnapshot) {
+        original = source
+        draft = source.rules
+        expanded = draft.first?.id
+        notice = nil
+    }
+
+    private func addRule() {
+        guard draft.count < 12 else { return }
+        var n = 1
+        while draft.contains(where: { $0.name == "预警规则 \(n)" }) { n += 1 }
+        let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        draft.append(DiagramAlertRule(id: id, name: "预警规则 \(n)", periods: [60, 48, 30, 24],
+                                     minutes: 75, allowLong: true, allowShort: false, enabled: true))
+        expanded = id
+    }
+
+    private func validate() {
+        guard authorized, !conflict else { return }
+        notice = nil
+        if let invalid = draft.first(where: { $0.inputError != nil }) {
+            expanded = invalid.id
+            notice = invalid.inputError
+        } else { prompt = .save }
+    }
+
+    private func leave(close: Bool) {
+        if changed { prompt = .discard(close) }
+        else { finish(close: close) }
+    }
+
+    private func finish(close: Bool) {
+        expanded = nil
+        original = nil
+        draft = []
+        notice = nil
+        if close { dismiss() }
+    }
+
+    private enum Confirmation: Identifiable {
+        case remove(String), reset, clear, save, discard(Bool), test
+        var id: String { String(describing: self) }
+    }
+
+    private func confirmation(_ action: Confirmation) -> Alert {
+        let title: String
+        let message: String
+        let button: Alert.Button
+        switch action {
+        case .remove(let id):
+            title = "删除这条规则？"
+            message = "只从草稿移除，保存后生效。"
+            button = .destructive(Text("删除")) {
+                draft.removeAll { $0.id == id }
+                if expanded == id { expanded = nil }
+            }
+        case .clear:
+            title = "清空草稿中的全部规则？"
+            message = "电脑仍会监测已保存的规则，直到你保存空列表。"
+            button = .destructive(Text("清空草稿")) { draft = []; expanded = nil }
+        case .reset:
+            title = "重新载入电脑上的规则？"
+            message = "本页尚未保存的修改将丢失。"
+            button = .destructive(Text("重置")) {
+                if let snapshot, !offline, snapshot.error == nil { begin(snapshot) }
+            }
+        case .save:
+            if draft.isEmpty {
+                title = "清空电脑上的所有预警？"
+                message = "电脑将删除全部规则并停止预警。"
+                button = .destructive(Text("确认清空"), action: commit)
+            } else {
+                title = "保存 \(draft.count) 组预警规则？"
+                message = "电脑将重置所有规则的提醒状态。当前满足条件的规则可能会再次推送。"
+                button = .default(Text("确认保存"), action: commit)
+            }
+        case .discard(let close):
+            title = "放弃未保存的修改？"
+            message = "电脑上的规则保持不变。"
+            button = .destructive(Text("放弃修改")) { finish(close: close) }
+        case .test:
+            title = "发送一次测试预警？"
+            message = "Pushover 将发送高优先级 Bugle 通知，静音或勿扰时也可能响铃。"
+            button = .default(Text("发送试音")) {
+                guard authorized, snapshot?.muted == false, Date() >= nextTest else { return }
+                run {
+                    try await testSound()
+                    nextTest = Date().addingTimeInterval(30)
+                    notice = "测试通知已发送。"
+                }
+            }
+        }
+        return Alert(title: Text(title), message: Text(message), primaryButton: .cancel(Text("取消")),
+                     secondaryButton: button)
+    }
+
+    private func commit() {
+        guard let original, authorized, !conflict else { return }
+        let rules = draft.map { rule in
+            var copy = rule
+            copy.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return copy
+        }
+        run {
+            try await save(rules, original.revision)
+            finish(close: false)
+            notice = rules.isEmpty ? "已清空预警设置。" : "预警已保存，电脑已重置提醒状态。"
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        notice = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await operation() }
+            catch {
+                requestingEditor = false
+                notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+private extension DiagramAlertRule {
+    var inputError: String? {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty || title.utf16.count > 30 || title.rangeOfCharacter(from: .controlCharacters) != nil {
+            return "请输入 1～30 个字符的规则名称。"
+        }
+        if !(1...10080).contains(minutes) { return "追溯时长应为 1～10080 的整数分钟。" }
+        if allowLong == allowShort { return "此规则须从做多、做空中选择一个方向。" }
+        if periods.isEmpty { return "请至少选择一个监测周期。" }
+        return nil
+    }
+}
+
+private extension View {
+    func alertInput() -> some View {
+        font(.system(size: 16)).foregroundStyle(DiagramStyle.text).padding(.horizontal, 10)
+            .frame(height: 38).background(DiagramStyle.background, in: .rect(cornerRadius: 6))
+            .diagramBorder()
+    }
+}
+
+
+private struct AlertRuleEditor: View {
+    @Binding var rule: DiagramAlertRule
+    let open: Bool
+    let toggle, remove: () -> Void
+
+    private var direction: String {
+        if rule.allowLong == rule.allowShort { return "待选方向" }
+        return rule.allowLong ? "做多" : "做空"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Button(action: toggle) {
+                    HStack(spacing: 8) {
+                        Image(systemName: open ? "chevron.up" : "chevron.down")
+                            .foregroundStyle(DiagramStyle.blue)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(rule.name.isEmpty ? "未命名规则" : rule.name)
+                                .font(.system(size: 15, weight: .bold)).foregroundStyle(DiagramStyle.text)
+                                .lineLimit(1)
+                            Text("\(direction) · \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                                .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        Spacer(minLength: 0)
+                    }.frame(minHeight: 40).contentShape(Rectangle())
+                }
+                Toggle("启用规则", isOn: $rule.enabled).labelsHidden().tint(DiagramStyle.long)
+            }
+            if let error = rule.inputError { Text(error).foregroundStyle(amber) }
+            if open {
+                Divider().overlay(DiagramStyle.border)
+                fields
+                HStack {
+                    Text("监测周期（分钟）").fontWeight(.semibold).foregroundStyle(DiagramStyle.text)
+                    Spacer(minLength: 0)
+                    Button("全选") { rule.periods = DiagramPeriods.all.sorted(by: >) }
+                    Button("全不选") { rule.periods = [] }
+                }.foregroundStyle(DiagramStyle.blue).frame(minHeight: 30)
+                group("整点对齐", DiagramPeriods.base)
+                group("每日 00:00 对齐", DiagramPeriods.extra)
+                group("从 2000-01-01 00:00 连续循环", DiagramPeriods.cycles)
+                Divider().overlay(DiagramStyle.border)
+                Button(role: .destructive, action: remove) {
+                    Label("删除此规则", systemImage: "trash")
+                        .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+                }.foregroundStyle(DiagramStyle.short)
+            }
+        }
+        .padding(12).background(DiagramStyle.panel, in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(open ? DiagramStyle.selected : DiagramStyle.border))
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("名称")
+                TextField("规则名称", text: $rule.name).submitLabel(.done).alertInput()
+            }
+            HStack {
+                Text("追溯")
+                TextField("分钟数", text: Binding(
+                    get: { rule.minutes == 0 ? "" : String(rule.minutes) },
+                    set: { text in
+                        guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+                        rule.minutes = Int(text) ?? 0
+                    }
+                )).keyboardType(.numberPad).alertInput().frame(width: 88)
+                Text("分钟（1～10080）").font(.caption)
+            }
+            HStack {
+                Text("方向")
+                option(long: true)
+                option(long: false)
+            }
+        }
+    }
+
+    private func option(long: Bool) -> some View {
+        let selected = rule.allowLong != rule.allowShort && rule.allowLong == long
+        let color = long ? DiagramStyle.long : DiagramStyle.short
+        return Button {
+            rule.allowLong = long
+            rule.allowShort = !long
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.body)
+                Text(long ? "做多" : "做空").fontWeight(.semibold)
+            }.frame(maxWidth: .infinity, minHeight: 38)
+                .foregroundStyle(selected ? color : DiagramStyle.muted)
+                .background(color.opacity(selected ? 0.1 : 0), in: .rect(cornerRadius: 6))
+                .diagramBorder(selected ? color.opacity(0.6) : DiagramStyle.border)
+                .contentShape(Rectangle())
+        }.accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func group(_ title: String, _ values: [Int]) -> some View {
+        let current = Set(rule.periods)
+        let count = current.intersection(values).count
+        let full = count == values.count
+        return VStack(spacing: 5) {
+            HStack(spacing: 4) {
+                Text(title).lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                Text("\(count)/\(values.count)").monospacedDigit()
+                Button(full ? "取消本组" : "全选本组") {
+                    rule.periods = (full ? current.subtracting(values) : current.union(values)).sorted(by: >)
+                }.foregroundStyle(DiagramStyle.blue).frame(minHeight: 30).fixedSize()
+            }.font(.caption)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 43), spacing: 5)], spacing: 5) {
+                ForEach(values, id: \.self) { minutes in
+                    let selected = current.contains(minutes)
+                    Button {
+                        var next = Set(rule.periods)
+                        if !next.insert(minutes).inserted { next.remove(minutes) }
+                        rule.periods = next.sorted(by: >)
+                    } label: {
+                        Text(minutes == 60 ? "1小时" : String(minutes))
+                            .font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .foregroundStyle(selected ? DiagramStyle.text : DiagramStyle.muted)
+                            .background(selected ? DiagramStyle.selected : DiagramStyle.background,
+                                        in: .rect(cornerRadius: 6))
+                            .diagramBorder().contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("\(minutes) 分钟")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
     }
 }
 

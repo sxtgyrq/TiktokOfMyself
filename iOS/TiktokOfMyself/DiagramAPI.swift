@@ -4,18 +4,44 @@ import FoundationNetworking
 #endif
 
 enum DiagramPeriods {
-    static let base = [2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]
-    static let sources = [16: 2, 18: 3, 24: 3, 32: 2, 36: 3, 40: 5, 45: 5, 48: 3]
+    static let base = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]
+    static let sources = [8: 2, 9: 3, 16: 2, 18: 3, 24: 3, 32: 2, 36: 3, 40: 5, 45: 5, 48: 3]
     static let extra = sources.keys.sorted()
-    static let all = (base + extra).sorted()
+    static let all = Array(1...60)
+    static let cycles = all.filter { 1440 % $0 != 0 }
+
+    // 2000-01-01 00:00:00 UTC+8. The base and daily periods also divide a whole day.
+    private static let origin = Date(timeIntervalSince1970: 946_656_000)
+    private static let sourceAtMinute = (0..<60).map { minute in
+        base.last { minute.isMultiple(of: $0) }!
+    }
+
+    static func isAligned(_ end: Date, minutes: Int) -> Bool {
+        (1...60).contains(minutes) &&
+            end.timeIntervalSince(origin).truncatingRemainder(dividingBy: Double(minutes * 60)) == 0
+    }
 
     // Use the original L5/S5 pair at each exact Beijing close. Never interpolate a gap.
-    static func addExtras(to series: inout [Int: [DiagramPoint]]) {
+    static func addExtras(to series: inout [Int: [DiagramPoint]], start: Date, hours: Int) {
         for (minutes, source) in sources {
-            series[minutes] = (series[source] ?? []).filter { point in
-                let beijingSeconds = Int(point.end.timeIntervalSince1970) + 8 * 3600
-                return beijingSeconds % (minutes * 60) == 0
+            series[minutes] = (series[source] ?? []).filter { isAligned($0.end, minutes: minutes) }
+        }
+
+        // Index the eligible base point once per minute. A missing larger period leaves
+        // an empty slot even if a shorter period closed at exactly the same time.
+        let first = Int(floor(start.timeIntervalSince(origin) / 60)) + 1
+        var aligned = [DiagramPoint?](repeating: nil, count: hours * 60)
+        for source in base {
+            for point in series[source] ?? [] {
+                let minute = Int(point.end.timeIntervalSince(origin) / 60)
+                if sourceAtMinute[(minute % 60 + 60) % 60] == source {
+                    aligned[minute - first] = point
+                }
             }
+        }
+        for minutes in cycles {
+            let offset = (-first % minutes + minutes) % minutes
+            series[minutes] = stride(from: offset, to: aligned.count, by: minutes).compactMap { aligned[$0] }
         }
     }
 }
@@ -84,11 +110,11 @@ struct DiagramSnapshot {
             }
             guard DiagramPeriods.base.contains(p.minutes), (0...1).contains(p.l5), (0...1).contains(p.s5),
                   start < end, end <= now,
-                  end.timeIntervalSince1970.truncatingRemainder(dividingBy: Double(p.minutes * 60)) == 0,
+                  DiagramPeriods.isAligned(end, minutes: p.minutes),
                   (series[p.minutes]?.last?.end ?? start) < end else { throw DiagramError.invalidData }
             series[p.minutes]?.append(DiagramPoint(end: end, l5: p.l5, s5: p.s5))
         }
-        DiagramPeriods.addExtras(to: &series)
+        DiagramPeriods.addExtras(to: &series, start: start, hours: payload.hours)
         return DiagramSnapshot(now: now, hours: payload.hours, status: payload.status,
                                errors: payload.errors, expected: payload.expected,
                                series: series, count: payload.points.count)
@@ -119,7 +145,7 @@ private final class DiagramNoRedirect: NSObject, URLSessionTaskDelegate {
 struct DiagramAPI {
     let base: URL
 
-    #if targetEnvironment(simulator)
+    #if targetEnvironment(simulator) || DIAGRAM_FIXTURE
     // Only the simulator smoke test can opt into loopback. Never accept it from a QR code.
     static let simulatorFixture = DiagramAPI()
     static let testReuse = ProcessInfo.processInfo.arguments.contains("--test-btc-reuse")
@@ -178,7 +204,9 @@ struct DiagramAPI {
         return api
     }
 
-    private var dataURL: URL { base.appending(path: "data") }
+    private var dataURL: URL {
+        base.appending(path: "data").appending(queryItems: [URLQueryItem(name: "v", value: "3")])
+    }
 
     private func decode(_ data: Data, _ response: URLResponse) throws -> DiagramSnapshot {
         guard response.url == dataURL, (response as? HTTPURLResponse)?.statusCode == 200,

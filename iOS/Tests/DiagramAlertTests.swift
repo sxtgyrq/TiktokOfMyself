@@ -3,11 +3,48 @@ import Foundation
 // Compile with DiagramAPI.swift and DiagramAlerts.swift. No server or notification is used.
 @main
 struct DiagramAlertTests {
-    static func main() throws {
+    static func main() async throws {
         try validatePayload()
         checkPaths()
+        #if DIAGRAM_FIXTURE
+        try await checkEditor()
+        #endif
         print("Diagram alert decoding, per-period windows, gaps and intersection checks passed")
     }
+
+    #if DIAGRAM_FIXTURE
+    private static func checkEditor() async throws {
+        let api = DiagramAPI.simulatorFixture
+        let original = try await api.alerts()
+        precondition(original.canEdit == false && original.mobileEditing == true)
+        do {
+            _ = try await api.authorizeAlerts("11111111")
+            preconditionFailure("incorrect code accepted")
+        } catch DiagramEditError.message(_) {}
+        let token = try await api.authorizeAlerts("01234567")
+        let view = try await api.alerts(token: token)
+        precondition(view.canEdit == true)
+        var rule = view.rules[0]
+        rule.name = "测试做空"
+        rule.allowLong = false
+        rule.allowShort = true
+        rule.minutes = 59
+        rule.periods = Array(1...60)
+        rule.enabled = false
+        let next = try await api.saveAlerts([rule], revision: view.revision, token: token)
+        precondition(next.revision > view.revision && next.rules == [rule])
+        let reloaded = try await api.alerts(token: token)
+        precondition(reloaded.rules == [rule])
+        do {
+            _ = try await api.saveAlerts([], revision: view.revision, token: token)
+            preconditionFailure("stale edit accepted")
+        } catch DiagramEditError.conflict {}
+        try await api.testAlertSound(token: token)
+        let cleared = try await api.saveAlerts([], revision: next.revision, token: token)
+        precondition(cleared.rules.isEmpty)
+        print("Temporary authorization, 60-period save, readback, conflict, test sound and clear passed")
+    }
+    #endif
 
     private static func validatePayload() throws {
         let json = """

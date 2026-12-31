@@ -38,6 +38,9 @@ struct DiagramView: View {
     @State private var retry = 0
     @State private var qr: UIImage?
     @State private var alerts: DiagramAlertSnapshot?
+    // Scoped to this chart. Never put edit credentials in the QR, URL or saved address.
+    @State private var editToken: String?
+    @State private var alertGeneration = 0
     @State private var alertsUnavailable = false
     @State private var showingAlerts = false
     @State private var selectedRule: String?
@@ -94,7 +97,8 @@ struct DiagramView: View {
         .onAppear { qr = makeQR() }
         .sheet(isPresented: $sharing) { sharePanel }
         .sheet(isPresented: $showingAlerts) {
-            DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now) { rule in
+            DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
+                              authorize: authorizeAlerts, save: saveAlerts, testSound: testAlertSound) { rule in
                 showingAlerts = false
                 focusRule(rule)
             }
@@ -143,38 +147,79 @@ struct DiagramView: View {
         }
     }
 
-    // Rule refreshes are read-only. An older host without /alerts can still show its chart.
+    @MainActor private func applyAlerts(_ next: DiagramAlertSnapshot) {
+        let old = active
+        let revised = alerts?.revision != next.revision
+        if next.canEdit != true { editToken = nil }
+        if next != alerts { alerts = next }
+        alertsUnavailable = false
+        if revised {
+            if let current = active {
+                selectedRule = current.id
+                if savedView != nil && old != current { focusRule(current) }
+            } else {
+                selectedRule = nil
+                restoreView()
+            }
+        }
+        #if targetEnvironment(simulator)
+        if old == nil, let current = active {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--test-btc-focused") { focusRule(current) }
+            if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") {
+                showingAlerts = true
+            }
+        }
+        #endif
+    }
+
+    @MainActor private func authorizeAlerts(_ code: String) async throws {
+        let token = try await api.authorizeAlerts(code)
+        let next = try await api.alerts(token: token)
+        guard next.canEdit == true else { throw DiagramEditError.authorization }
+        alertGeneration += 1
+        editToken = token
+        applyAlerts(next)
+    }
+
+    @MainActor private func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64) async throws {
+        guard let token = editToken else { throw DiagramEditError.authorization }
+        do {
+            let next = try await api.saveAlerts(rules, revision: revision, token: token)
+            alertGeneration += 1
+            applyAlerts(next)
+        } catch {
+            // A stale revision must be resolved by the user, never retried as a write.
+            if let current = try? await api.alerts(token: token) {
+                alertGeneration += 1
+                applyAlerts(current)
+            }
+            throw error
+        }
+    }
+
+    @MainActor private func testAlertSound() async throws {
+        guard let token = editToken else { throw DiagramEditError.authorization }
+        try await api.testAlertSound(token: token)
+    }
+
+    // Never let a poll started before authorization or a save overwrite its response.
     @MainActor private func pollAlerts() async {
+        #if targetEnvironment(simulator)
+        if api.base == DiagramAPI.simulatorFixture.base &&
+            ProcessInfo.processInfo.arguments.contains("--test-btc-editor") {
+            editToken = try? await api.authorizeAlerts("01234567")
+        }
+        #endif
         while !Task.isCancelled {
+            let generation = alertGeneration
             do {
-                let next = try await api.alerts()
+                let next = try await api.alerts(token: editToken)
                 try Task.checkCancellation()
-                let old = active
-                let revised = alerts?.revision != next.revision
-                if next != alerts { alerts = next }
-                if alertsUnavailable { alertsUnavailable = false }
-                if revised {
-                    if let current = active {
-                        selectedRule = current.id
-                        if savedView != nil && old != current { focusRule(current) }
-                    } else {
-                        selectedRule = nil
-                        restoreView()
-                    }
-                }
-                #if targetEnvironment(simulator)
-                if old == nil, let current = active {
-                    if ProcessInfo.processInfo.arguments.contains("--test-btc-focused") {
-                        focusRule(current)
-                    }
-                    if ProcessInfo.processInfo.arguments.contains("--test-btc-alerts") {
-                        showingAlerts = true
-                    }
-                }
-                #endif
+                if generation == alertGeneration { applyAlerts(next) }
             } catch {
                 if Task.isCancelled { return }
-                alertsUnavailable = true
+                if generation == alertGeneration { alertsUnavailable = true }
             }
             do { try await Task.sleep(for: .seconds(alertsUnavailable ? 10 : 4)) }
             catch { return }
@@ -206,6 +251,7 @@ struct DiagramView: View {
         selectedRule = rule.id
         filters.selected = Set(rule.periods)
         filters.expanded = false
+        filters.showCycles = rule.periods.contains { DiagramPeriods.cycles.contains($0) }
         filters.split = true
         filters.long = true
         filters.short = true

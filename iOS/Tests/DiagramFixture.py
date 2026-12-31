@@ -6,20 +6,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from math import sin
 
 
-PERIODS = (2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)
+PERIODS = (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60)
 BEIJING = timezone(timedelta(hours=8))
 NOW = datetime.now(BEIJING).replace(tzinfo=None, second=0, microsecond=0)
-MONITORED = (60, 45, 30, 24, 20, 15)
+MONITORED = (60, 59, 45, 30, 24, 20, 15, 7, 1)
 SOURCE = {45: 5, 24: 3}
+EPOCH = datetime(2000, 1, 1)
 
 
 def close(period):
-    return NOW - timedelta(minutes=(NOW.hour * 60 + NOW.minute) % period)
+    return NOW - (NOW - EPOCH) % timedelta(minutes=period)
 
 
 def alerts():
     rule = dict(id="a"*32, name="预警规则 1", periods=MONITORED, minutes=75,
-                enabled=True, allowLong=True, allowShort=True)
+                enabled=True, allowLong=True, allowShort=False)
     traces = []
     for period in MONITORED:
         end = close(period)
@@ -32,7 +33,7 @@ def alerts():
             trace.update(crossing=(end - timedelta(minutes=15)).isoformat(), crossingValue=0.5)
         traces.append(trace)
     result = dict(id=rule["id"], status="missing", delivery="等待完整数据", traces=traces)
-    return dict(revision=1, rules=[rule], results=[result], muted=False, canEdit=False)
+    return dict(revision=1, rules=[rule], results=[result], muted=False, canEdit=False, mobileEditing=True)
 
 
 def snapshot():
@@ -51,7 +52,8 @@ def snapshot():
                 continue
             l5, s5 = round(0.46 + wave, 4), round(0.49 - wave + 0.03 * sin(t * 0.71), 4)
             for m in MONITORED:
-                if SOURCE.get(m, m) == period and minute % m == 0 and offset <= 75 + 2 * m:
+                source = SOURCE.get(m, m) if 1440 % m == 0 else max(p for p in PERIODS if minute % p == 0)
+                if source == period and (end - EPOCH) % timedelta(minutes=m) == timedelta(0) and offset <= 75 + 2 * m:
                     reverse = m == 45 or (m == 30 and (close(m) - end).seconds // 1800 % 2)
                     l5, s5 = (0.35, 0.65) if reverse else (0.65, 0.35)
             points.append(dict(minutes=period, end=end.isoformat(), l5=l5, s5=s5))
@@ -59,23 +61,52 @@ def snapshot():
                 expected=24 * sum(60 // p for p in PERIODS), points=points)
 
 
+settings = alerts()
+token = "A" * 64
+
+
 class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/health":
-            self.send_response(204)
-            self.end_headers()
-            return
-        if self.path not in ("/data", "/alerts"):
-            self.send_error(404)
-            return
-        payload = json.dumps(snapshot() if self.path == "/data" else alerts(), separators=(",", ":")).encode()
-        self.send_response(200)
+    def allowed(self):
+        return self.headers.get("Authorization") == "Bearer " + token
+
+    def reply(self, obj, status=200):
+        payload = json.dumps(obj, separators=(",", ":")).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
-        print("Served diagram snapshot" if self.path == "/data" else "Served alert rules", flush=True)
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("X-Diagram-Alert") != "1" or self.headers.get_content_type() != "application/json":
+            return self.reply({"error": "header"}, 403)
+        if self.path == "/alerts/pair?v=3" and data == {"code": "01234567"}:
+            return self.reply({"token": token})
+        if not self.allowed():
+            return self.reply({"error": "permission"}, 403)
+        if self.path == "/alerts/test?v=3":
+            return self.reply({"message": "simulated"})
+        if self.path != "/alerts?v=3" or data["revision"] != settings["revision"]:
+            return self.reply({"error": "revision"}, 409)
+        rules = data["rules"]
+        assert all(not r["enabled"] and r["allowLong"] != r["allowShort"] for r in rules)
+        results = [dict(id=r["id"], status="disabled", delivery="已停用", traces=[]) for r in rules]
+        settings.update(revision=settings["revision"] + 1, rules=rules, results=results)
+        self.reply(dict(settings, canEdit=True))
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path not in ("/data?v=3", "/alerts?v=3"):
+            self.send_error(404)
+            return
+        is_data = self.path.startswith("/data?")
+        self.reply(snapshot() if is_data else dict(settings, canEdit=self.allowed()))
+        print("Served diagram snapshot" if is_data else "Served alert rules", flush=True)
 
 
 if __name__ == "__main__":

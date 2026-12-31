@@ -7,14 +7,17 @@ struct DiagramFilters {
     var short = true
     var descending = false
     var expanded = false
+    var showCycles = false
     var visible: [Int] { ordered(DiagramPeriods.all).filter { selected.contains($0) } }
-    var extraCount: Int { selected.intersection(DiagramPeriods.extra).count }
+    var extraCount: Int { selected.subtracting(DiagramPeriods.base).count }
+    var activeExtras: [Int] { showCycles ? DiagramPeriods.cycles : DiagramPeriods.extra }
 
     func ordered(_ group: [Int]) -> [Int] { descending ? Array(group.reversed()) : group }
 
     mutating func focus(_ minutes: Int) {
-        let group = DiagramPeriods.extra.contains(minutes) ? DiagramPeriods.extra : DiagramPeriods.base
-        selected = selected == [minutes] ? Set(group) : [minutes]
+        let regular = DiagramPeriods.base.contains(minutes)
+        if !regular { showCycles = DiagramPeriods.cycles.contains(minutes) }
+        selected = selected == [minutes] ? Set(regular ? DiagramPeriods.base : activeExtras) : [minutes]
     }
 
     mutating func toggle(_ minutes: Int) {
@@ -71,7 +74,7 @@ struct DiagramControls: View {
                     }
                     HStack(spacing: 7) { order; zoom }
                 }
-                if !short || !filters.expanded { regular }
+                if !filters.expanded || (!wide && !short) { regular }
                 if filters.expanded { extras }
                 if timeline.zoom > 1 { position }
             }
@@ -219,24 +222,30 @@ struct DiagramControls: View {
     }
 
     private var regular: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: wide ? 12 : 6), spacing: 4) {
-            chips(DiagramPeriods.base)
-            Button("全部") {
+        HStack(spacing: 4) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: wide ? 12 : 6), spacing: 4) {
+                chips(DiagramPeriods.base)
+            }
+            Button {
                 filters.selected.formUnion(DiagramPeriods.base)
                 filters.long = true
                 filters.short = true
                 if !timeline.locked { timeline.cursor = nil }
-            }.foregroundStyle(DiagramStyle.blue).frame(height: buttonHeight)
+            } label: {
+                Text("全部").foregroundStyle(DiagramStyle.blue)
+                    .frame(width: 32, height: wide ? buttonHeight : buttonHeight * 2 + 4)
+                    .contentShape(Rectangle())
+            }.accessibilityLabel("显示全部常规周期和两条曲线")
         }
     }
 
-    private func chips(_ group: [Int]) -> some View {
+    private func chips(_ group: [Int], minimumWidth: CGFloat = 0) -> some View {
         ForEach(filters.ordered(group), id: \.self) { m in
             let enabled = filters.selected.contains(m)
             let label = m == 60 ? "1 小时" : "\(m) 分钟"
             Text(label).font(.system(size: wide ? 11 : 12, weight: .semibold))
                 .foregroundStyle(enabled ? DiagramStyle.text : DiagramStyle.muted)
-                .frame(maxWidth: .infinity).frame(height: buttonHeight)
+                .frame(minWidth: minimumWidth, maxWidth: .infinity).frame(height: buttonHeight)
                 .background(enabled ? DiagramStyle.selected.opacity(0.65) : .clear, in: .rect(cornerRadius: 5))
                 .diagramBorder(enabled ? .clear : DiagramStyle.border).contentShape(Rectangle())
                 .onTapGesture(count: 2) { filters.selected = [m] }
@@ -248,28 +257,39 @@ struct DiagramControls: View {
     }
 
     private var extras: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 6) {
-                if !wide {
-                    Text("非 60 分钟整除间隔")
-                    Text("北京时间 00:00 对齐").foregroundStyle(DiagramStyle.muted).font(.system(size: 10))
-                } else {
-                    extraGrid
-                }
-                Spacer(minLength: 0)
-                Button("只看本组") { filters.selected = Set(DiagramPeriods.extra) }
+        let group = filters.activeExtras
+        let allSelected = filters.selected.isSuperset(of: group)
+        return VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                pair("每日对齐 \(DiagramPeriods.extra.count)", "连续循环 \(DiagramPeriods.cycles.count)",
+                     first: !filters.showCycles) { filters.showCycles = !$0 }
+                    .accessibilityHint("每日从北京时间零点对齐，连续循环从北京时间 2000 年 1 月 1 日零点起跨日累计")
+                if wide { extraGrid } else { Spacer(minLength: 0) }
+                Button("只看本组") { filters.selected = Set(group) }
                     .foregroundStyle(DiagramStyle.blue).frame(minHeight: 26)
-                Button(filters.extraCount == DiagramPeriods.extra.count ? "清空" : "全选") {
-                    if filters.extraCount == DiagramPeriods.extra.count { filters.selected.subtract(DiagramPeriods.extra) }
-                    else { filters.selected.formUnion(DiagramPeriods.extra) }
+                Button(allSelected ? "清空" : "全选") {
+                    if allSelected { filters.selected.subtract(group) }
+                    else { filters.selected.formUnion(group) }
                 }.foregroundStyle(DiagramStyle.blue).frame(minHeight: 26)
             }
             if !wide { extraGrid }
         }
     }
-    private var extraGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: wide ? 8 : 4), spacing: 4) {
-            chips(DiagramPeriods.extra)
+
+    @ViewBuilder private var extraGrid: some View {
+        let group = filters.activeExtras
+        // Keep the controls and the time axis on screen, even with all 38 cycles.
+        if wide {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 4) { chips(group, minimumWidth: 48) }
+            }.frame(height: buttonHeight).id(filters.ordered(group))
+        } else {
+            let rows: CGFloat = filters.showCycles && !short ? 3 : 2
+            ScrollView(.vertical) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 1), spacing: 4), count: 5), spacing: 4) {
+                    chips(group)
+                }
+            }.frame(height: rows * (buttonHeight + 4) - 4).id(filters.ordered(group))
         }
     }
 

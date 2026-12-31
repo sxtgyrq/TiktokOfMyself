@@ -45,19 +45,21 @@ struct DiagramAPITests {
         precondition(result.series[18]?.count == 1 && result.series[24] == result.series[3])
         precondition(result.series[36]?.count == 1 && result.series[48] == result.series[3])
         precondition(result.series[40] == result.series[5] && result.series[45] == result.series[5])
-        precondition(result.series[30]?.isEmpty == true)
+        precondition(result.series[30]?.isEmpty == true && result.series[1]?.isEmpty == true)
         for (source, replacement) in [
             ("23:28:00", "23:29:00"), ("23:28:00", "18:28:00"), ("00:32:00", "01:08:00"),
             ("00:32:00", "00:00:00"), ("00:32:00", "00:32:00Z"), ("0.56", "1.1"),
             ("0.44", "-1"), ("\"minutes\":5", "\"minutes\":7"), ("\"hours\":6", "\"hours\":169"),
-            ("\"expected\":648", "\"expected\":1"), ("\"points\":", "\"other\":")
+            ("\"expected\":648", "\"expected\":1"), ("\"expected\":648", "\"expected\":1009"),
+            ("\"points\":", "\"other\":")
         ] {
             let invalid = json.replacingOccurrences(of: source, with: replacement)
             precondition((try? DiagramSnapshot.decode(Data(invalid.utf8))) == nil, replacement)
         }
         try await addressReuse(json: json, snapshot: result)
+        try cycleSampling()
         try fullWeek()
-        print("Diagram URL, previous service, Beijing time, gap, sampling and full-week checks passed")
+        print("Diagram URL, previous service, Beijing time, 60 periods, cross-day gaps and full-week checks passed")
     }
 
     // Isolated preferences and an injected transport. No request leaves the test process.
@@ -82,9 +84,9 @@ struct DiagramAPITests {
         func probe(_ body: String, status: Int = 200, type: String = "application/json; charset=utf-8",
                    redirected: Bool = false) async -> URL? {
             let service = await DiagramAPI.previousIfOnline(in: defaults) { request in
-                precondition(request.httpMethod == "GET" && request.url == old.base.appending(path: "data"))
+                precondition(request.httpMethod == "GET" && request.url?.absoluteString == "http://10.0.0.7:9000/data?v=3")
                 precondition(request.timeoutInterval == 3 && request.cachePolicy == .reloadIgnoringLocalCacheData)
-                let url = redirected ? replacement.base.appending(path: "data") : request.url!
+                let url = redirected ? URL(string: "http://10.0.0.8:9000/data?v=3")! : request.url!
                 let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                                headerFields: ["Content-Type": type])!
                 return (Data(body.utf8), response)
@@ -111,6 +113,61 @@ struct DiagramAPITests {
         precondition(changed?.base == replacement.base)
     }
 
+    private static func cycleSampling() throws {
+        precondition(DiagramPeriods.base == [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60])
+        precondition(DiagramPeriods.sources == [8: 2, 9: 3, 16: 2, 18: 3, 24: 3, 32: 2, 36: 3, 40: 5, 45: 5, 48: 3])
+        precondition(DiagramPeriods.extra.count == 10 && DiagramPeriods.cycles.count == 38)
+        precondition((DiagramPeriods.base + DiagramPeriods.extra + DiagramPeriods.cycles).sorted() == Array(1...60))
+        precondition(DiagramPeriods.all == Array(1...60))
+
+        // Each source has distinct L5/S5 values, even at the same close.
+        let closes: [(String, [Int])] = [
+            ("01T23:12", [1, 2, 3, 4, 6, 12]), ("01T23:36", [3, 12]), ("01T23:55", [1, 5]),
+            ("02T00:00", [1, 2, 3, 5, 60]), ("02T00:02", [1, 2]), ("02T00:09", [3]),
+            ("02T00:10", [1, 5, 10]), ("02T00:16", [2, 4]), ("02T00:23", [1]),
+            ("02T00:30", [1, 2, 15]), ("02T00:35", [5]), ("02T00:37", [1])
+        ]
+        func decode(includeOne: Bool, includeThirty: Bool) throws -> DiagramSnapshot {
+            var rows: [String] = []
+            for (stamp, sources) in closes {
+                let available = includeThirty && stamp == "02T00:30" ? sources + [30] : sources
+                for source in available where includeOne || source != 1 {
+                    rows.append("""
+                    {"minutes":\(source),"end":"2000-01-\(stamp):00","l5":\(Double(source)/100),"s5":\(Double(100-source)/100)}
+                    """)
+                }
+            }
+            let json = """
+            {"now":"2000-01-02T00:37:12.123","hours":6,"status":"ok","errors":{},
+             "expected":\(includeOne ? 1008 : 648),"points":[\(rows.joined(separator: ","))]}
+            """
+            return try DiagramSnapshot.decode(Data(json.utf8))
+        }
+        let result = try decode(includeOne: true, includeThirty: false)
+        let midnight = try DiagramSnapshot.beijing("2000-01-02T00:00:00")
+        func point(_ offset: Int, _ source: Int) -> DiagramPoint {
+            DiagramPoint(end: midnight.addingTimeInterval(Double(offset * 60)),
+                         l5: Double(source) / 100, s5: Double(100 - source) / 100)
+        }
+        precondition(result.series[1]?.contains(point(0, 1)) == true)
+        precondition(result.series[2]?.contains(point(0, 2)) == true)
+        precondition(result.series[60] == [point(0, 60)])
+        precondition(result.series[8]?.contains(point(0, 2)) == true)
+        precondition(result.series[9] == [point(0, 3), point(9, 3)])
+        precondition(result.series[58] == [point(-48, 12), point(10, 10)])
+        precondition(result.series[59] == [point(-24, 12), point(35, 5)])
+        let seven = [point(-5, 5), point(2, 2), point(9, 3), point(16, 4), point(23, 1), point(37, 1)]
+        precondition(result.series[7] == seven) // Missing 30 at 00:30 must remain a gap.
+        let filled = try decode(includeOne: true, includeThirty: true)
+        precondition(filled.series[7] == Array(seven.dropLast()) + [point(30, 30), point(37, 1)])
+        let legacy = try decode(includeOne: false, includeThirty: false)
+        precondition(legacy.series[1]?.isEmpty == true && legacy.series[7] == Array(seven.prefix(4)))
+        precondition(!DiagramPeriods.isAligned(midnight, minutes: 7))
+        precondition(DiagramPeriods.isAligned(point(2, 2).end, minutes: 7))
+        precondition(!DiagramPeriods.isAligned(point(2, 2).end.addingTimeInterval(1), minutes: 7))
+        precondition(!DiagramPeriods.isAligned(midnight, minutes: 0) && !DiagramPeriods.isAligned(midnight, minutes: 61))
+    }
+
     private static func fullWeek() throws {
         var rows: [String] = []
         for minute in 0..<(7 * 1440) {
@@ -118,22 +175,34 @@ struct DiagramAPITests {
                                minute / 60 % 24, minute % 60)
             for period in DiagramPeriods.base where minute % period == 0 {
                 rows.append("""
-                {"minutes":\(period),"end":"\(stamp)","l5":0.\(period),"s5":0.1234}
+                {"minutes":\(period),"end":"\(stamp)","l5":\(Double(period)/100),"s5":\(Double(100-period)/100)}
                 """)
             }
         }
         let json = """
         {"now":"2026-12-30T23:59:00","hours":168,"status":"ok","errors":{},
-         "expected":18144,"points":[\(rows.joined(separator: ","))]}
+         "expected":28224,"points":[\(rows.joined(separator: ","))]}
         """
         let result = try DiagramSnapshot.decode(Data(json.utf8))
-        precondition(result.count == 18144 && result.series.count == 19)
+        precondition(result.count == 28224 && result.series.count == 60)
+        let origin = try DiagramSnapshot.beijing("2000-01-01T00:00:00")
+        let first = try DiagramSnapshot.beijing("2026-12-24T00:00:00")
+        let firstMinute = Int(first.timeIntervalSince(origin) / 60)
         for period in DiagramPeriods.all {
             let samples = result.series[period]!
-            precondition(samples.count == 7 * 1440 / period)
-            let source = DiagramPeriods.sources[period] ?? period
-            precondition(samples.first == result.series[source]?.first)
-            precondition(samples[1].end.timeIntervalSince(samples[0].end) == Double(period * 60))
+            var index = 0
+            for minute in 0..<(7 * 1440) where (firstMinute + minute) % period == 0 {
+                let source: Int
+                if 60 % period == 0 { source = period }
+                else if let fixed = DiagramPeriods.sources[period] { source = fixed }
+                else { source = DiagramPeriods.base.last { minute % $0 == 0 }! }
+                let expected = DiagramPoint(end: first.addingTimeInterval(Double(minute * 60)),
+                                            l5: Double(source) / 100, s5: Double(100 - source) / 100)
+                precondition(index < samples.count && samples[index] == expected, "\(period)m at \(minute)")
+                precondition(DiagramPeriods.isAligned(expected.end, minutes: period))
+                index += 1
+            }
+            precondition(samples.count == index)
         }
     }
 }

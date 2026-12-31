@@ -105,7 +105,7 @@ struct DiagramPlots: View {
     @ViewBuilder private func mergedChart(_ scale: PlotScale, room: CGFloat) -> some View {
         // The list can be reversed without changing which curves paint on top.
         let combined = plot(periods.sorted(), scale)
-        let list = VStack(spacing: 0) {
+        let list = LazyVStack(spacing: 0) {
             ForEach(periods, id: \.self) { minutes in
                 readout(minutes, scale)
                     .padding(.horizontal, scale.wide ? 8 : 10)
@@ -113,10 +113,11 @@ struct DiagramPlots: View {
             }
         }.background(plotColor(0x101722))
         if scale.wide {
+            // A long legend must not stretch the shared plot to the height of 60 rows.
             HStack(alignment: .top, spacing: 0) {
-                combined.frame(height: max(140, room, CGFloat(periods.count) * 60)).padding(.horizontal, 8)
-                list.frame(width: 136)
-            }
+                combined.padding(.horizontal, 8)
+                ScrollView(.vertical) { list }.frame(width: 136)
+            }.frame(height: max(90, room))
         } else {
             combined.frame(height: min(580, max(175, room * 0.78))).padding(.horizontal, 5)
             list
@@ -255,8 +256,10 @@ private func plotStamp(_ time: Date, stacked: Bool = false) -> String {
 
 private struct PlotStyle {
     static let colors: [Int: (Int, Int)] = [
+        1: (0x63c9f8, 0xe980a2),
         2: (0x29aaa7, 0xdf5978), 3: (0x48bfdc, 0xf47c64), 4: (0x6bd5a0, 0xf18ccc),
-        5: (0x4ee1b1, 0xff92a7), 6: (0x77c885, 0xe787c7), 10: (0x67dcf5, 0xff9864),
+        5: (0x4ee1b1, 0xff92a7), 6: (0x77c885, 0xe787c7), 8: (0x48c5be, 0xff829d),
+        9: (0x74ddcb, 0xfd9a92), 10: (0x67dcf5, 0xff9864),
         12: (0x60ffcf, 0xff737d), 15: (0x91f2d4, 0xffb794), 16: (0x60ccb9, 0xff9d87),
         18: (0x50cce7, 0xf1789e), 20: (0xa0dca3, 0xf8a6d9), 24: (0x9ddf87, 0xf584d6),
         30: (0x39e589, 0xff6abe), 32: (0x8fcaff, 0xff8d83), 36: (0x76f5d7, 0xffb777),
@@ -268,12 +271,16 @@ private struct PlotStyle {
     let weight: Double
 
     init(_ minutes: Int, multiple: Bool) {
-        let colors = multiple ? Self.colors[minutes] : nil
+        // Match Chart.html's palette and drawing order for mixed-period overlays.
+        let cycle = DiagramPeriods.cycles.firstIndex(of: minutes)
+        let key = cycle.map { DiagramPeriods.extra[$0 % DiagramPeriods.extra.count] } ?? minutes
+        let colors = multiple ? Self.colors[key] : nil
         long = colors.map { plotColor($0.0) } ?? DiagramStyle.long
         short = colors.map { plotColor($0.1) } ?? DiagramStyle.short
         let base = DiagramPeriods.base
         let index = base.prefix { $0 < minutes }.count
-        weight = Double(index) / Double(base.contains(minutes) ? base.count - 1 : base.count)
+        weight = cycle != nil ? Double(minutes) / 60
+            : Double(index) / Double(base.contains(minutes) ? base.count - 1 : base.count)
     }
 }
 

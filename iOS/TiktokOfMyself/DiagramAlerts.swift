@@ -3,14 +3,76 @@ import Foundation
 import FoundationNetworking
 #endif
 
+enum DiagramEditError: LocalizedError {
+    case authorization, conflict, invalidCode, message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .authorization: return "编辑授权已失效，请重新获取独映授权码。"
+        case .conflict: return "预警设置已在其他设备更新。请重置并核对最新设置后再保存。"
+        case .invalidCode: return "请输入监测电脑生成的 8 位授权码。"
+        case .message(let text): return text
+        }
+    }
+}
+
 extension DiagramAPI {
-    // Phones only read the desktop monitor's results. Keep its request independent of /data.
-    func alerts() async throws -> DiagramAlertSnapshot {
-        let url = base.appending(path: "alerts")
-        let (data, response) = try await Self.session.data(from: url)
-        guard response.url == url, (response as? HTTPURLResponse)?.statusCode == 200,
-              response.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+    private struct AccessCode: Encodable { let code: String }
+    private struct AccessGrant: Decodable { let token: String }
+    private struct Edit: Encodable { let revision: Int64; let rules: [DiagramAlertRule] }
+    private struct Problem: Decodable { let error: String }
+
+    private func alertRequest(_ path: String, token: String?, body: Data? = nil) async throws -> Data {
+        let url = base.appending(path: path).appending(queryItems: [URLQueryItem(name: "v", value: "3")])
+        var request = URLRequest(url: url)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("1", forHTTPHeaderField: "X-Diagram-Alert")
+            request.timeoutInterval = 25
+        }
+        let (data, response) = try await Self.session.data(for: request)
+        guard response.url == url, let http = response as? HTTPURLResponse,
+              http.mimeType == "application/json" else { throw URLError(.badServerResponse) }
+        if http.statusCode == 409 && path == "alerts" { throw DiagramEditError.conflict }
+        if http.statusCode == 403 && token != nil { throw DiagramEditError.authorization }
+        guard http.statusCode == 200 else {
+            let problem = try? JSONDecoder().decode(Problem.self, from: data)
+            throw DiagramEditError.message(problem?.error ?? "电脑未接受请求，请检查服务版本和网络。")
+        }
+        return data
+    }
+
+    func alerts(token: String? = nil) async throws -> DiagramAlertSnapshot {
+        let data = try await alertRequest("alerts", token: token)
         return try DiagramAlertSnapshot.decode(data)
+    }
+
+    func authorizeAlerts(_ code: String) async throws -> String {
+        guard code.utf8.count == 8, code.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw DiagramEditError.invalidCode
+        }
+        let body = try JSONEncoder().encode(AccessCode(code: code))
+        let data = try await alertRequest("alerts/pair", token: nil, body: body)
+        let token = try JSONDecoder().decode(AccessGrant.self, from: data).token
+        guard token.utf8.count == 64, token.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) })
+        else { throw URLError(.cannotParseResponse) }
+        return token
+    }
+
+    func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64, token: String) async throws -> DiagramAlertSnapshot {
+        guard rules.allSatisfy({ $0.allowLong != $0.allowShort }) else {
+            throw DiagramEditError.message("每条规则只能选做多或做空。")
+        }
+        let body = try JSONEncoder().encode(Edit(revision: revision, rules: rules))
+        let data = try await alertRequest("alerts", token: token, body: body)
+        return try DiagramAlertSnapshot.decode(data)
+    }
+
+    func testAlertSound(token: String) async throws {
+        _ = try await alertRequest("alerts/test", token: token, body: Data("{}".utf8))
     }
 }
 
@@ -19,6 +81,7 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
     let rules: [DiagramAlertRule]
     let results: [DiagramAlertResult]
     let muted: Bool
+    let canEdit, mobileEditing: Bool?
     let error: String?
 
     static func decode(_ data: Data) throws -> DiagramAlertSnapshot {
@@ -57,11 +120,11 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
     }
 }
 
-struct DiagramAlertRule: Identifiable, Decodable, Equatable {
-    let id, name: String
-    let periods: [Int]
-    let minutes: Int
-    let allowLong, allowShort, enabled: Bool
+struct DiagramAlertRule: Identifiable, Codable, Equatable {
+    var id, name: String
+    var periods: [Int]
+    var minutes: Int
+    var allowLong, allowShort, enabled: Bool
 }
 
 struct DiagramAlertResult: Decodable, Equatable {
@@ -85,8 +148,7 @@ struct DiagramAlertTrace: Decodable, Equatable {
 
     fileprivate func isValid(lookback: Int) -> Bool {
         let step = TimeInterval(minutes * 60)
-        let local = end.timeIntervalSince1970 + 8 * 3600
-        guard local.truncatingRemainder(dividingBy: step) == 0,
+        guard DiagramPeriods.isAligned(end, minutes: minutes),
               end.timeIntervalSince(start) == TimeInterval(lookback * 60),
               [l5, s5, crossingValue].compactMap({ $0 }).allSatisfy({ (0...1).contains($0) })
         else { return false }
