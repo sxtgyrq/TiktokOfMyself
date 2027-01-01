@@ -91,7 +91,7 @@ struct DiagramAlertPanel: View {
     private var conflict: Bool { editing && snapshot != nil && original?.revision != snapshot?.revision }
     private var canEdit: Bool { !offline && snapshot?.canEdit == true && snapshot?.error == nil }
     private var compact: Bool { heightClass == .compact }
-    private var modern: Bool { original?.supportsBreakout == true }
+    private var modern: Bool { original?.supportsTimedTrend == true }
     private var breakoutCount: Int { draft.filter(\.isBreakout).count }
     private var legacyCount: Int { draft.count - breakoutCount }
 
@@ -194,7 +194,9 @@ struct DiagramAlertPanel: View {
         switch source.revision {
         case 44, 45:
             let firstSave = source.revision == 44
-            guard source.rules.allSatisfy({ $0.enabled == firstSave }) else { return }
+            guard source.rules.allSatisfy({ $0.enabled == firstSave && $0.isTimedTrend }),
+                  source.rules.first?.startTime == (firstSave ? "06:00" : "16:00"),
+                  source.rules.first?.endTime == (firstSave ? "22:00" : "05:00") else { return }
             if !firstSave {
                 guard source.results.allSatisfy({ $0.status == "disabled" }), notice != nil else { return }
             }
@@ -203,13 +205,18 @@ struct DiagramAlertPanel: View {
             for row in source.rules {
                 let toggle = ruleBinding(for: row)
                 toggle.wrappedValue.enabled = !firstSave && row.id == source.rules.first?.id
+                if firstSave && row.id == source.rules.first?.id {
+                    toggle.wrappedValue.startTime = "16:00"
+                    toggle.wrappedValue.endTime = "05:00"
+                }
             }
             try await Task.sleep(for: .seconds(1))
             guard changed, draft.allSatisfy({ $0.inputError == nil }) else { return }
             commit()
         case 46:
             guard source.rules.map(\.enabled) == [true, false, false], notice != nil,
-                  let first = source.rules.first else { return }
+                  let first = source.rules.first, first.version == "1.1",
+                  first.startTime == "16:00", first.endTime == "05:00" else { return }
             begin(source)
             try await Task.sleep(for: .seconds(1))
             let old = ruleBinding(for: first)
@@ -242,7 +249,7 @@ struct DiagramAlertPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(editing ? "编辑预警" : "预警状态").font(.headline)
                 if editing {
-                    Text((modern ? "1.0　\(legacyCount)/12　 2.0　\(breakoutCount)/12" : "\(draft.count) / 12 组") +
+                    Text((modern ? "1.1　\(legacyCount)/12　 2.0　\(breakoutCount)/12" : "\(draft.count) / 12 组") +
                          (changed ? " · 未保存" : ""))
                         .font(.caption).foregroundStyle(changed ? amber : DiagramStyle.muted)
                 } else if let snapshot {
@@ -301,8 +308,8 @@ struct DiagramAlertPanel: View {
             if snapshot.rules.isEmpty {
                 Text(canEdit ? "还没有预警规则，点「编辑规则」添加。" : "还没有预警规则。")
             } else {
-                Text(snapshot.supportsBreakout == true
-                     ? "1.0 各周期同向且无交点。2.0 各周期独立突破，全天监测，仅在设定时段推送。重播不发通知。"
+                Text(snapshot.supportsTimedTrend == true
+                     ? "1.1 各周期同向且无交点。2.0 各周期独立突破。两者全天监测，仅在各自设定时段推送，不补发。重播不发通知。"
                      : "各周期须持续同向且无交点。重播不会发送通知。")
                 ForEach(snapshot.rules) { rule in
                     if let result = snapshot.results.first(where: { $0.id == rule.id }) {
@@ -355,11 +362,11 @@ struct DiagramAlertPanel: View {
             HStack(spacing: 12) {
                 if modern {
                     Menu("＋ 新增") {
-                        Button("1.0  曲线持续同向") { addRule(breakout: false) }.disabled(legacyCount >= 12)
+                        Button("1.1  曲线持续同向") { addRule(breakout: false) }.disabled(legacyCount >= 12)
                         Button("2.0  数值突破") { addRule(breakout: true) }.disabled(breakoutCount >= 12)
                     }.disabled(legacyCount >= 12 && breakoutCount >= 12)
                     Menu("清空") {
-                        Button("清空 1.0 规则", role: .destructive) { prompt = .clear(false) }.disabled(legacyCount == 0)
+                        Button("清空 1.1 规则", role: .destructive) { prompt = .clear(false) }.disabled(legacyCount == 0)
                         Button("清空 2.0 规则", role: .destructive) { prompt = .clear(true) }.disabled(breakoutCount == 0)
                     }.foregroundStyle(DiagramStyle.short).disabled(draft.isEmpty)
                 } else {
@@ -395,7 +402,7 @@ struct DiagramAlertPanel: View {
         let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         draft.append(DiagramAlertRule(id: id, name: "\(prefix) \(n)", periods: [60, 48, 30, 24],
                                      minutes: breakout ? 0 : 75, allowLong: true, allowShort: false,
-                                     enabled: true, isBreakout: breakout))
+                                     enabled: true, isBreakout: breakout, isTimedTrend: modern && !breakout))
         expanded = id
     }
 
@@ -448,7 +455,7 @@ struct DiagramAlertPanel: View {
                 if expanded == id { expanded = nil }
             }
         case .clear(let breakout):
-            title = "清空草稿中的 \(breakout ? "2.0" : "1.0") 规则？"
+            title = "清空草稿中的 \(breakout ? "2.0" : (modern ? "1.1" : "1.0")) 规则？"
             message = "只清空此版本的规则，保存后生效。"
             button = .destructive(Text("清空草稿")) {
                 draft.removeAll { $0.isBreakout == breakout }
@@ -467,7 +474,7 @@ struct DiagramAlertPanel: View {
                 button = .destructive(Text("确认清空"), action: commit)
             } else {
                 title = "保存 \(draft.count) 组预警规则？"
-                message = modern ? "仅修改 2.0 时保留 1.0 的提醒状态。修改 1.0 后，已满足条件的 1.0 规则可能再次推送。"
+                message = modern ? "仅修改 2.0 时保留 1.1 的提醒状态。修改 1.1 后，已满足条件的 1.1 规则可能再次推送。"
                     : "电脑将重置所有规则的提醒状态。当前满足条件的规则可能会再次推送。"
                 button = .default(Text("确认保存"), action: commit)
             }
@@ -529,11 +536,12 @@ private extension DiagramAlertRule {
         if title.isEmpty || title.utf16.count > 30 || title.rangeOfCharacter(from: .controlCharacters) != nil {
             return "请输入 1～30 个字符的规则名称。"
         }
+        if !validSchedule { return "请检查推送时段的起止时间。" }
         if isBreakout {
             if !(1...168).contains(consecutiveCount) { return "连续次数应为 1～168 的整数。" }
             if !validBreakout { return "普通阈值须大于 0，强突破值须高于普通阈值且不超过 1。" }
         } else if !(1...10080).contains(minutes) { return "追溯时长应为 1～10080 的整数分钟。" }
-        if allowLong == allowShort { return "此规则须从做多、做空中选择一个方向。" }
+        if allowLong == allowShort && !isHistoricalDual { return "此规则须从做多、做空中选择一个方向。" }
         if periods.isEmpty { return "请至少选择一个监测周期。" }
         return nil
     }
@@ -554,6 +562,7 @@ private struct AlertRuleEditor: View {
     let toggle, remove, preview: () -> Void
 
     private var direction: String {
+        if rule.isHistoricalDual { return "多空双向" }
         if rule.allowLong == rule.allowShort { return "待选方向" }
         return rule.allowLong ? "做多" : "做空"
     }
@@ -571,8 +580,11 @@ private struct AlertRuleEditor: View {
                                 .lineLimit(1)
                             Text(rule.isBreakout
                                  ? "2.0 · \(rule.indicator) ≥ \(String(rule.threshold)) · \(rule.periods.count) 个周期"
-                                 : "1.0 · \(direction) · \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                                 : "\(rule.version) · \(direction) · \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
                                 .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                            if rule.hasSchedule && !open {
+                                Text("北京时间 \(rule.windowLabel)").font(.caption).monospacedDigit()
+                            }
                         }
                         Spacer(minLength: 0)
                     }.frame(minHeight: 40).contentShape(Rectangle())
@@ -593,7 +605,8 @@ private struct AlertRuleEditor: View {
                         .foregroundStyle(DiagramStyle.blue)
                         .background(DiagramStyle.selected.opacity(0.45), in: .rect(cornerRadius: 8))
                         .contentShape(Rectangle())
-                }.disabled(rule.inputError != nil).opacity(rule.inputError == nil ? 1 : 0.5)
+                }.disabled(rule.inputError != nil || rule.isHistoricalDual)
+                    .opacity(rule.inputError == nil && !rule.isHistoricalDual ? 1 : 0.5)
                 HStack {
                     Text("监测周期（分钟）").fontWeight(.semibold).foregroundStyle(DiagramStyle.text)
                     Spacer(minLength: 0)
@@ -639,6 +652,11 @@ private struct AlertRuleEditor: View {
                 option(long: false)
             }
             if rule.isBreakout { BreakoutFields(rule: $rule) }
+            if rule.isHistoricalDual {
+                Text("历史双向规则可保留。试算需选择一个方向，保存后将改为单向。")
+                    .font(.caption).foregroundStyle(amber)
+            }
+            if rule.hasSchedule { AlertScheduleFields(rule: $rule) }
         }
     }
 
@@ -701,13 +719,6 @@ private struct AlertRuleEditor: View {
 
 private struct BreakoutFields: View {
     @Binding var rule: DiagramAlertRule
-    private static let zone = TimeZone(secondsFromGMT: 8 * 3600)!
-    private static let time = DiagramStyle.beijing("HH:mm")
-
-    private func clock(_ field: Binding<String>) -> Binding<Date> {
-        Binding(get: { Self.time.date(from: field.wrappedValue) ?? .now },
-                set: { field.wrappedValue = Self.time.string(from: $0) })
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -729,6 +740,22 @@ private struct BreakoutFields: View {
                  ? "每个周期首次达到阈值即有声报警。回落至普通阈值以下后重新监测。"
                  : "各周期首次达到普通阈值时静音提醒。连续达标或达到强突破值时有声报警，回落前不重复。")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct AlertScheduleFields: View {
+    @Binding var rule: DiagramAlertRule
+    private static let zone = TimeZone(secondsFromGMT: 8 * 3600)!
+    private static let time = DiagramStyle.beijing("HH:mm")
+
+    private func clock(_ field: Binding<String>) -> Binding<Date> {
+        Binding(get: { Self.time.date(from: field.wrappedValue) ?? .now },
+                set: { field.wrappedValue = Self.time.string(from: $0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("推送时段 · 北京时间").fontWeight(.semibold)
                 Spacer(minLength: 4)
@@ -849,13 +876,14 @@ private struct RuleStatusCard: View {
                     .monospacedDigit()
                 Text("北京时间 \(rule.windowLabel) · \(rule.periods.count) 个周期")
             } else {
-                Text("1.0 · \(rule.minutes) 分钟 · \(direction) · \(rule.periods.count) 个周期")
+                Text("\(rule.version) · \(rule.minutes) 分钟 · \(direction) · \(rule.periods.count) 个周期")
+                if rule.isTimedTrend { Text("北京时间 \(rule.windowLabel)") }
             }
             if mixed { Text("各周期方向不一致，整组未满足").foregroundStyle(amber) }
             HStack {
                 Text(result.delivery)
                 Spacer(minLength: 0)
-                if rule.inputError == nil {
+                if rule.inputError == nil && !rule.isHistoricalDual {
                     Button("查找匹配位置", action: preview).foregroundStyle(DiagramStyle.blue)
                         .traceButton(false)
                 }

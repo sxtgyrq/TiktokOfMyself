@@ -20,7 +20,11 @@ struct DiagramAlertTests {
         let view = try await api.alerts()
         precondition(view.canEdit == true && view.rules.count == 1 && view.supportsBreakout == true)
         var rule = view.rules[0]
+        precondition(view.supportsTimedTrend == true && rule.version == "1.1")
+        precondition(rule.startTime == "06:00" && rule.endTime == "22:00")
         var draft = rule
+        draft.startTime = "16:00"
+        draft.endTime = "05:00"
         draft.minutes = 59
         draft.periods = Array(1...60)
         draft.allowLong = false
@@ -83,10 +87,13 @@ struct DiagramAlertTests {
         rule.minutes = 59
         rule.periods = Array(1...60)
         rule.enabled = false
+        rule.startTime = draft.startTime
+        rule.endTime = draft.endTime
         let next = try await api.saveAlerts([rule], revision: view.revision)
         precondition(next.canEdit == true && next.revision == view.revision + 1 && next.rules == [rule])
         let reloaded = try await api.alerts()
         precondition(reloaded == next)
+        precondition(reloaded.rules[0].windowLabel.contains("次日") && reloaded.rules[0].endTime == "05:00")
         do {
             _ = try await api.saveAlerts([], revision: view.revision)
             preconditionFailure("stale edit accepted")
@@ -127,8 +134,9 @@ struct DiagramAlertTests {
         let restored = try await api.saveAlerts([rule], revision: saved.revision, baseline: saved.rules)
         precondition(restored.rules == [rule])
         let legacy = try await api.saveAlerts([rule], revision: restored.revision, modern: false)
-        precondition(legacy.rules == [rule] && legacy.supportsBreakout == false)
-        print("Mixed 1.0/2.0 rule edits, same-time matches, alarm-only simulations and legacy writes passed")
+        precondition(legacy.rules[0].version == "1.0" && !legacy.rules[0].hasSchedule)
+        precondition(legacy.rules[0].periods == rule.periods && legacy.supportsBreakout == false)
+        print("Mixed 1.1/2.0 edits, overnight schedule restore, same-time matches and legacy writes passed")
     }
     #endif
 
@@ -227,8 +235,22 @@ struct DiagramAlertTests {
     }
 
     private static func validateBreakouts() throws {
+        var trend = DiagramAlertRule(id: String(repeating: "a", count: 32), name: "持续同向",
+                                    periods: [30], minutes: 20, allowLong: true, allowShort: false,
+                                    enabled: true, isTimedTrend: true)
+        precondition(trend.startTime == "06:00" && trend.endTime == "22:00" && trend.validSchedule)
+        let single = trend
+        trend.allowShort = true
+        precondition(trend.retainsDualDirection(from: [trend]) && !trend.retainsDualDirection(from: [single]))
+        trend.startTime = "00:00"
+        trend.endTime = "23:59"
+        precondition(trend.windowLabel == "全天")
+        let fullDay = try JSONDecoder().decode(DiagramAlertRule.self, from: JSONEncoder().encode(trend))
+        precondition(fullDay == trend && fullDay.version == "1.1")
+        trend.startTime = "24:00"
+        precondition(!trend.validSchedule)
         let json = """
-        {"revision":2,"supportsBreakout":true,"canEdit":true,"muted":false,
+        {"revision":2,"supportsBreakout":true,"supportsTimedTrend":true,"canEdit":true,"muted":false,
          "rules":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"测试","version":"2.0",
          "periods":[60],"indicator":"L5","threshold":0.6,"strongThreshold":0.7,"consecutiveCount":2,
          "startTime":"16:00","endTime":"05:00","enabled":true}],

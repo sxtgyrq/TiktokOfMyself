@@ -37,7 +37,7 @@ extension DiagramAPI {
         let preview = path == "alerts/preview"
         let (data, response) = try await (preview ? Self.previewSession : Self.session).data(for: request)
         if response.url == url, let status = (response as? HTTPURLResponse)?.statusCode {
-            if version == "5", body == nil, [403, 404].contains(status) { throw PreviewError.tryLegacy }
+            if version == "6", body == nil, [403, 404].contains(status) { throw PreviewError.tryLegacy }
             // Earlier monitors reject a newer query version before decoding the draft.
             if preview, version == "4", status == 403 || status == 404 { throw PreviewError.tryLegacy }
             if preview, status == 404 {
@@ -62,9 +62,10 @@ extension DiagramAPI {
         // Older servers may return a filtered 200 response to an unknown version.
         // Never edit that partial view or silently retry a mutation as a legacy write.
         do {
-            let data = try await alertRequest("alerts", version: "5")
-            struct Capabilities: Decodable { let supportsBreakout: Bool? }
-            if try JSONDecoder().decode(Capabilities.self, from: data).supportsBreakout == true {
+            let data = try await alertRequest("alerts", version: "6")
+            struct Capabilities: Decodable { let supportsBreakout, supportsTimedTrend: Bool? }
+            let capabilities = try JSONDecoder().decode(Capabilities.self, from: data)
+            if capabilities.supportsBreakout == true && capabilities.supportsTimedTrend == true {
                 return try DiagramAlertSnapshot.decode(data)
             }
         } catch PreviewError.tryLegacy {}
@@ -75,24 +76,24 @@ extension DiagramAPI {
     func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64, modern: Bool = true,
                     baseline: [DiagramAlertRule]? = nil) async throws -> DiagramAlertSnapshot {
         let onlyBreakouts = modern && DiagramAlertRule.onlyBreakoutsChanged(from: baseline, to: rules)
-        guard rules.allSatisfy({ $0.allowLong != $0.allowShort || (onlyBreakouts && !$0.isBreakout) }) else {
+        guard rules.allSatisfy({ $0.allowLong != $0.allowShort || (modern && $0.retainsDualDirection(from: baseline)) }) else {
             throw DiagramEditError.message("每条规则只能选做多或做空。")
         }
-        guard rules.allSatisfy({ !$0.isBreakout || (modern && $0.validBreakout) }) else {
-            throw DiagramEditError.message("请检查突破参数及电脑端版本。")
+        guard rules.allSatisfy({ $0.validSchedule && (!$0.isBreakout || (modern && $0.validBreakout)) }) else {
+            throw DiagramEditError.message("请检查推送时段、突破参数及电脑端版本。")
         }
         let edit = Edit(revision: revision, rules: rules, scope: onlyBreakouts ? "2.0" : nil)
         let body = try DiagramAlertRule.encoder(modern: modern).encode(edit)
-        let data = try await alertRequest("alerts", body: body, version: modern ? "5" : "3")
+        let data = try await alertRequest("alerts", body: body, version: modern ? "6" : "3")
         return try DiagramAlertSnapshot.decode(data)
     }
 
     func testAlertSound(modern: Bool = true) async throws {
-        _ = try await alertRequest("alerts/test", body: Data("{}".utf8), version: modern ? "5" : "3")
+        _ = try await alertRequest("alerts/test", body: Data("{}".utf8), version: modern ? "6" : "3")
     }
 
     func preview(_ rule: DiagramAlertRule, modern: Bool = true) async throws -> DiagramAlertPreview {
-        guard rule.allowLong != rule.allowShort, !rule.periods.isEmpty,
+        guard rule.allowLong != rule.allowShort, !rule.periods.isEmpty, rule.validSchedule,
               rule.isBreakout ? (modern && rule.validBreakout) : (1...10080).contains(rule.minutes),
               rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else {
             throw DiagramEditError.message("请检查预警参数、监测周期及电脑端版本。")
@@ -101,7 +102,7 @@ extension DiagramAPI {
         let data: Data
         let legacy: Bool
         do {
-            data = try await alertRequest("alerts/preview", body: body, version: modern ? "5" : "4")
+            data = try await alertRequest("alerts/preview", body: body, version: modern ? "6" : "4")
             legacy = false
         } catch PreviewError.tryLegacy {
             try Task.checkCancellation()
@@ -342,6 +343,7 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
     let canEdit: Bool?
     let error: String?
     let supportsBreakout: Bool?
+    let supportsTimedTrend: Bool?
 
     static func decode(_ data: Data) throws -> DiagramAlertSnapshot {
         guard data.count <= 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -361,7 +363,7 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
             guard rule.id.utf8.count == 32, rule.id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   !rule.name.isEmpty, rule.name.utf16.count <= 30,
                   rule.isBreakout ? rule.validBreakout : (1...10080).contains(rule.minutes),
-                  rule.allowLong || rule.allowShort,
+                  rule.validSchedule, rule.allowLong || rule.allowShort,
                   !rule.periods.isEmpty, rule.periods.count <= DiagramPeriods.all.count,
                   rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }),
                   Set(rule.periods).count == rule.periods.count,
@@ -391,13 +393,20 @@ struct DiagramAlertRule: Identifiable, Codable, Equatable {
     var isBreakout = false
     var threshold = 0.6, strongThreshold = 0.7
     var consecutiveCount = 2
-    var startTime = "00:00", endTime = "23:59"
+    var startTime = "06:00", endTime = "22:00"
+    var isTimedTrend = false
 
-    var version: String { isBreakout ? "2.0" : "1.0" }
+    var version: String { isBreakout ? "2.0" : (isTimedTrend ? "1.1" : "1.0") }
+    var hasSchedule: Bool { isTimedTrend || isBreakout }
+    var validSchedule: Bool { !hasSchedule || (Self.validTime(startTime) && Self.validTime(endTime)) }
+    var isHistoricalDual: Bool { isTimedTrend && allowLong && allowShort }
+    func retainsDualDirection(from baseline: [Self]?) -> Bool {
+        isHistoricalDual && baseline?.contains(where: { $0.id == id && $0.isHistoricalDual }) == true
+    }
     var indicator: String { allowLong ? "L5" : "S5" }
     var validBreakout: Bool {
         threshold > 0 && threshold < strongThreshold && strongThreshold <= 1 &&
-        (1...168).contains(consecutiveCount) && Self.validTime(startTime) && Self.validTime(endTime)
+        (1...168).contains(consecutiveCount) && validSchedule
     }
     var windowLabel: String {
         if startTime == "00:00" && endTime == "23:59" { return "全天" }
@@ -420,7 +429,7 @@ struct DiagramAlertRule: Identifiable, Codable, Equatable {
     }
 }
 
-// Keep the two JSON schemas disjoint. In particular, no 1.0 lookback or
+// Keep the two JSON schemas disjoint. In particular, no trend lookback or
 // direction flags can leak into a 2.0 draft, even during a mixed-rule save.
 extension DiagramAlertRule {
     private enum Key: String, CodingKey {
@@ -443,7 +452,8 @@ extension DiagramAlertRule {
         periods = try c.decode([Int].self, forKey: .periods)
         enabled = try c.decode(Bool.self, forKey: .enabled)
         switch version {
-        case "1.0":
+        case "1.0", "1.1":
+            isTimedTrend = version == "1.1"
             minutes = try c.decode(Int.self, forKey: .minutes)
             allowLong = try c.decode(Bool.self, forKey: .allowLong)
             allowShort = try c.decode(Bool.self, forKey: .allowShort)
@@ -457,10 +467,12 @@ extension DiagramAlertRule {
             threshold = try c.decode(Double.self, forKey: .threshold)
             strongThreshold = try c.decode(Double.self, forKey: .strongThreshold)
             consecutiveCount = try c.decode(Int.self, forKey: .consecutiveCount)
-            startTime = try c.decode(String.self, forKey: .startTime)
-            endTime = try c.decode(String.self, forKey: .endTime)
         default:
             throw DiagramEditError.message("预警规则版本不受支持，请更新独映。")
+        }
+        if hasSchedule {
+            startTime = try c.decode(String.self, forKey: .startTime)
+            endTime = try c.decode(String.self, forKey: .endTime)
         }
     }
 
@@ -468,6 +480,10 @@ extension DiagramAlertRule {
         var c = encoder.container(keyedBy: Key.self)
         if encoder.userInfo[Self.legacy] == nil {
             try c.encode(version, forKey: .version)
+            if hasSchedule {
+                try c.encode(startTime, forKey: .startTime)
+                try c.encode(endTime, forKey: .endTime)
+            }
         } else if isBreakout { throw DiagramEditError.readOnly }
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
@@ -478,8 +494,6 @@ extension DiagramAlertRule {
             try c.encode(threshold, forKey: .threshold)
             try c.encode(strongThreshold, forKey: .strongThreshold)
             try c.encode(consecutiveCount, forKey: .consecutiveCount)
-            try c.encode(startTime, forKey: .startTime)
-            try c.encode(endTime, forKey: .endTime)
         } else {
             try c.encode(minutes, forKey: .minutes)
             try c.encode(allowLong, forKey: .allowLong)

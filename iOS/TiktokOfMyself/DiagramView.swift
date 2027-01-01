@@ -132,7 +132,7 @@ struct DiagramView: View {
         .sheet(isPresented: $showingAlerts) {
             DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
                               save: saveAlerts, testSound: testAlertSound, preview: { rule in
-                try await api.preview(rule, modern: alerts?.supportsBreakout == true)
+                try await api.preview(rule, modern: alerts?.supportsTimedTrend == true)
             }) { rule in
                 showingAlerts = false
                 focusRule(rule)
@@ -283,7 +283,7 @@ struct DiagramView: View {
            api.base != DiagramAPI.simulatorFixture.base { throw DiagramEditError.readOnly }
         #endif
         do {
-            let next = try await api.saveAlerts(rules, revision: revision, modern: alerts?.supportsBreakout == true,
+            let next = try await api.saveAlerts(rules, revision: revision, modern: alerts?.supportsTimedTrend == true,
                                                 baseline: alerts?.rules)
             alertGeneration += 1
             applyAlerts(next)
@@ -299,7 +299,7 @@ struct DiagramView: View {
 
     @MainActor private func testAlertSound() async throws {
         guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
-        try await api.testAlertSound(modern: alerts?.supportsBreakout == true)
+        try await api.testAlertSound(modern: alerts?.supportsTimedTrend == true)
     }
 
     // Never let a poll started before a save overwrite its response.

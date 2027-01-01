@@ -22,7 +22,8 @@ def close(period):
 
 def alerts():
     rule = dict(id="a"*32, name="预警规则 1", periods=MONITORED, minutes=75,
-                enabled=True, allowLong=True, allowShort=False)
+                enabled=True, allowLong=True, allowShort=False, version="1.1",
+                startTime="06:00", endTime="22:00")
     traces = []
     for period in MONITORED:
         end = close(period)
@@ -43,8 +44,10 @@ def toggle_alerts(revision):
     rules, results = [], []
     for index, char in enumerate("abc"):
         enabled = revision == 44 or (revision == 46 and index == 0)
-        rule = dict(source["rules"][0], id=char * 32, version="1.0", name=f"预警规则 {index + 1}",
+        rule = dict(source["rules"][0], id=char * 32, name=f"预警规则 {index + 1}",
                     periods=list(MONITORED), enabled=enabled)
+        if revision > 44 and index == 0:
+            rule.update(startTime="16:00", endTime="05:00")
         rules.append(rule)
         results.append(dict(source["results"][0], id=rule["id"]) if enabled else
                        dict(id=rule["id"], status="disabled", delivery="已停用", traces=[]))
@@ -208,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                 toggle_mode = True
             return self.reply({"revision": 44})
         if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3", "/alerts/preview?v=4",
-                             "/alerts?v=5", "/alerts/test?v=5", "/alerts/preview?v=5"):
+                             "/alerts?v=6", "/alerts/test?v=6", "/alerts/preview?v=6"):
             return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
             return self.reply({"error": "permission"}, 403)
@@ -219,13 +222,13 @@ class Handler(BaseHTTPRequestHandler):
             assert set(data) == {"rule"}
             rule = data["rule"]
             if rule.get("version") == "2.0":
-                assert self.path == "/alerts/preview?v=5"
+                assert self.path == "/alerts/preview?v=6"
                 return self.reply(breakout_preview(rule))
             assert rule["allowLong"] != rule["allowShort"]
-            if self.path.endswith("v=5"):
-                assert rule["version"] == "1.0"
+            if self.path.endswith("v=6"):
+                assert rule["version"] == "1.1" and rule["startTime"] and rule["endTime"]
             else:
-                assert "version" not in rule
+                assert not {"version", "startTime", "endTime"}.intersection(rule)
             modern = not self.path.endswith("v=3")
             if modern and rule["name"] in ("legacy403", "legacy404", "error422"):
                 return self.reply({"error": "fixture failure"}, int(rule["name"][-3:]))
@@ -270,21 +273,24 @@ class Handler(BaseHTTPRequestHandler):
             revision = settings["revision"] + 1
             if toggle_mode:
                 expected = toggle_alerts(revision)
-                normalized = [{"version": "1.0", **r} for r in rules]
-                if revision not in (45, 46) or normalized != expected["rules"]:
+                if revision not in (45, 46) or rules != expected["rules"]:
                     return self.reply({"error": "unexpected toggle edit"}, 422)
                 # Publish a complete snapshot in one assignment for concurrent GETs.
                 settings = expected
                 print(f"Toggle saved revision={revision} enabled={sum(r['enabled'] for r in rules)}", flush=True)
             else:
-                if self.path.endswith("v=5"):
-                    assert all(r["version"] in ("1.0", "2.0") for r in rules)
+                if self.path.endswith("v=6"):
+                    assert all(r["version"] in ("1.1", "2.0") and r["startTime"] and r["endTime"] for r in rules)
+                    if data.get("scope") == "2.0":
+                        assert ([r for r in rules if r["version"] == "1.1"] ==
+                                [r for r in settings["rules"] if r["version"] == "1.1"])
                 else:
-                    assert all("version" not in r for r in rules)
+                    assert all(not {"version", "startTime", "endTime"}.intersection(r) for r in rules)
                 results = [result_for_edit(r) for r in rules]
                 settings = dict(settings, revision=revision, rules=rules, results=results)
             saved = settings
-        self.reply(dict(saved, canEdit=True, supportsBreakout=self.path.endswith("v=5")))
+        self.reply(dict(saved, canEdit=True, supportsBreakout=self.path.endswith("v=6"),
+                        supportsTimedTrend=self.path.endswith("v=6")))
 
     def do_GET(self):
         # Standalone host stub to exercise the app's WebKit route without a PC.
@@ -305,12 +311,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path not in ("/data?v=3", "/alerts?v=3", "/alerts?v=5"):
+        if self.path not in ("/data?v=3", "/alerts?v=3", "/alerts?v=6"):
             self.send_error(404)
             return
         is_data = self.path.startswith("/data?")
         self.reply(snapshot() if is_data else dict(settings, canEdit=self.allowed(),
-                                                  supportsBreakout=self.path.endswith("v=5")))
+                                                  supportsBreakout=self.path.endswith("v=6"),
+                                                  supportsTimedTrend=self.path.endswith("v=6")))
         print("Served diagram snapshot" if is_data else "Served alert rules", flush=True)
 
 

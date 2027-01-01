@@ -116,7 +116,8 @@ struct DiagramPreviewView: View {
                         Text("2.0 · \(rule.indicator) ≥ \(String(rule.threshold)) · 连续 \(rule.consecutiveCount) 次 · 强突破 ≥ \(String(rule.strongThreshold))")
                         Text("\(rule.periods.count) 个周期独立判断 · \(rule.windowLabel)")
                     } else {
-                        Text("\(rule.allowLong ? "做多" : "做空") · 追溯 \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                        Text("\(rule.version) · \(rule.allowLong ? "做多" : "做空") · 追溯 \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                        if rule.isTimedTrend { Text("北京时间 \(rule.windowLabel) · 仅统计时段内触发，不补发") }
                     }
                     Text(DiagramStyle.date.string(from: data.start) + " – " +
                          DiagramStyle.date.string(from: data.end) + " 北京时间")
