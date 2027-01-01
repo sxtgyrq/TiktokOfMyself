@@ -27,6 +27,7 @@ struct DiagramView: View {
     let api: DiagramAPI
     let close: () -> Void
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var timeline: DiagramTimeline
     @State private var filters: DiagramFilters
     @State private var folded: Bool
@@ -54,6 +55,10 @@ struct DiagramView: View {
         self.close = close
         var display = DiagramPreferences.load(for: api.base)
         #if targetEnvironment(simulator)
+        if api.base == DiagramAPI.simulatorFixture.base,
+           ProcessInfo.processInfo.arguments.contains("--test-btc-toolbar") {
+            display = DiagramPreferences()
+        }
         if api.base == DiagramAPI.simulatorFixture.base,
            ProcessInfo.processInfo.arguments.contains("--test-btc-header-swipe") {
             display = DiagramPreferences()
@@ -110,7 +115,7 @@ struct DiagramView: View {
                         DiagramTraceBar(rules: enabled, current: active, result: result,
                                         focused: savedView != nil, offline: alertsUnavailable,
                                         wide: wide, visible: $showTrace, choose: select,
-                                        play: replayTrace, focus: toggleFocus)
+                                        play: replayTrace, focus: toggleFocus, collapse: { folded = true })
                         Divider().overlay(DiagramStyle.border)
                     }
                     if timeline.latest != nil {
@@ -125,6 +130,7 @@ struct DiagramView: View {
                     .strokeBorder(DiagramStyle.border, lineWidth: 1))
             }
             .padding(.horizontal, wide ? 5 : 9).padding(.top, 4)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.21), value: folded)
         }
         .background(DiagramStyle.background.ignoresSafeArea())
         .foregroundStyle(DiagramStyle.text)

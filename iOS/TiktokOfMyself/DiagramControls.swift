@@ -15,6 +15,8 @@ struct DiagramControls: View {
     let showAlerts: () -> Void
     @State private var editingHours = false
     @State private var custom = ""
+    @GestureState private var pull: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var activeHours: Int { requested ?? timeline.hours }
     private var disabled: Bool { timeline.locked || timeline.latest == nil || requested != nil }
     private var buttonHeight: CGFloat { wide ? 29 : 35 }
@@ -24,10 +26,19 @@ struct DiagramControls: View {
             if folded {
                 HStack(spacing: 5) {
                     DiagramBack(close: close)
-                    if wide { title }
-                    clock
-                    Spacer(minLength: 0)
-                    dates
+                    HStack(spacing: 5) {
+                        if wide { title }
+                        clock
+                        Spacer(minLength: 0)
+                        dates
+                    }
+                    .frame(minHeight: 32)
+                    .offset(y: reduceMotion ? 0 : min(pull / 5, 7))
+                    .contentShape(Rectangle())
+                    .gesture(pullToExpand)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("toolbarPullArea")
+                    .accessibilityAction(named: "展开工具栏") { folded = false }
                     fold
                 }
             } else {
@@ -107,6 +118,22 @@ struct DiagramControls: View {
             .font(.system(size: folded || wide ? 10 : 11)).monospacedDigit().foregroundStyle(DiagramStyle.muted)
     }
 
+    // Start only on the compact time strip. A downwards chart drag still
+    // scrolls the rows, even when the first row is already at the top.
+    private var pullToExpand: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($pull) { value, state, _ in
+                let delta = value.translation
+                state = delta.height > 1.5 * abs(delta.width) ? delta.height : 0
+            }
+            .onEnded { value in
+                let delta = value.translation
+                if delta.height >= 38 && delta.height > 1.5 * abs(delta.width) {
+                    folded = false
+                }
+            }
+    }
+
     private var fold: some View {
         Button { folded.toggle() } label: {
             HStack(spacing: 3) {
@@ -114,7 +141,8 @@ struct DiagramControls: View {
                 Text(folded ? "展开" : "收起")
             }.padding(.horizontal, 6).frame(height: 29)
                 .foregroundStyle(DiagramStyle.blue).diagramBorder()
-        }.fixedSize()
+        }.fixedSize().accessibilityLabel(folded ? "展开" : "收起")
+            .accessibilityHint(folded ? "也可以从顶部时间栏向下滑动" : "也可以长按重播左侧的追溯栏")
     }
 
     private var range: some View {

@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
-      - name: Exercise market intro and chart header gestures on iPhone
+      - name: Exercise market intro, chart headers and toolbar gestures on iPhone
         run: |
           set -euo pipefail
           # Start the fixture before CoreSimulator consumes the cold runner's resources.
@@ -74,6 +74,7 @@ jobs:
           fixture=$!
           trap 'kill "$fixture" 2>/dev/null || true; cat "$log"' EXIT
           curl -fsS --retry 35 --retry-connrefused --retry-delay 1 http://127.0.0.1:26388/health
+          curl -fsS -X POST http://127.0.0.1:26388/prepare-toggle
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")))')
           xcrun simctl boot "$device"
           xcodebuild -project iOS/TiktokOfMyself.xcodeproj -scheme MarketIntroTests \
