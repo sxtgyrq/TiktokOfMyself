@@ -24,6 +24,7 @@ struct DiagramPlots: View {
     var integralBounds: ClosedRange<Date>? = nil
     var breakout: DiagramAlertRule? = nil
     var pinch: ((Double, Date, Double) -> Void)? = nil
+    var hidePeriod: ((Int) -> Void)? = nil
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -270,13 +271,13 @@ struct DiagramPlots: View {
                 Group {
                     if scale.wide {
                         HStack(spacing: 4) {
-                            readout(minutes, scale).frame(width: 115)
-                            plot([minutes], scale).frame(height: height)
+                            periodHeader(minutes, scale).frame(width: 115)
+                            periodPlot(minutes, scale).frame(height: height)
                         }
                     } else {
                         VStack(spacing: 0) {
-                            readout(minutes, scale)
-                            plot([minutes], scale).frame(height: height)
+                            periodHeader(minutes, scale)
+                            periodPlot(minutes, scale).frame(height: height)
                         }
                     }
                 }
@@ -325,6 +326,31 @@ struct DiagramPlots: View {
     }
 
     private var plotDivider: some View { Rectangle().fill(DiagramStyle.border).frame(height: 1) }
+
+    // Only live split rows can be hidden. The shared legend and historical
+    // preview keep their existing focus buttons and gestures.
+    @ViewBuilder private func periodHeader(_ minutes: Int, _ scale: PlotScale) -> some View {
+        if let hidePeriod {
+            readout(minutes, scale)
+                .modifier(PeriodHeaderSwipe {
+                    guard acceptsTouch, !picking, periods.contains(minutes) else { return }
+                    hidePeriod(minutes)
+                })
+                .accessibilityIdentifier("periodHeader-\(minutes)")
+                .accessibilityAction(named: "隐藏此周期") { hidePeriod(minutes) }
+        } else {
+            readout(minutes, scale)
+        }
+    }
+
+    private func periodPlot(_ minutes: Int, _ scale: PlotScale) -> some View {
+        plot([minutes], scale)
+            #if targetEnvironment(simulator)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("走势图")
+            .accessibilityIdentifier("periodPlot-\(minutes)")
+            #endif
+    }
 
     private func readout(_ minutes: Int, _ scale: PlotScale) -> some View {
         let sample = series[minutes]?.plotPoint(at: inspect ?? end, minutes: minutes)
@@ -1095,6 +1121,104 @@ private extension PlotDrawing {
         let box = CGRect(x: x, y: overlaps ? bottom - 16 : top - 5, width: width, height: 18)
         context.fill(Path(roundedRect: box, cornerRadius: 4), with: .color(plotColor(amber ? 0x422f19 : 0x193451)))
         context.draw(resolved, at: CGPoint(x: box.midX, y: box.midY))
+    }
+}
+
+// The recognizer belongs to the readout, never to the whole chart row.
+// Hide on release only so a short pull or a change of mind is harmless.
+private struct PeriodHeaderSwipe: ViewModifier {
+    let hide: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pull: CGFloat = 0
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.16)))
+    private var legacyPull: CGFloat = 0
+    #if targetEnvironment(simulator)
+    @State private var revealedHint = false
+    #endif
+    private let threshold: CGFloat = 44
+
+    private func distance(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+        -x > abs(y) * 1.5 ? -x : 0
+    }
+
+    func body(content: Content) -> some View {
+        let amount = max(pull, legacyPull)
+        // Follow the finger up to the threshold, then add resistance rather
+        // than freezing the title in place on a longer swipe.
+        let travel = min(amount, threshold) + 36 * (1 - exp(-max(0, amount - threshold) / 85))
+        let header = content
+            .offset(x: reduceMotion ? 0 : -travel)
+            .overlay(alignment: .trailing) {
+                if amount > 0 && !reduceMotion {
+                    Image(systemName: "eye.slash.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(amount >= threshold ? DiagramStyle.background : DiagramStyle.blue)
+                        .frame(width: 36, height: 28)
+                        .background(amount >= threshold ? DiagramStyle.blue : DiagramStyle.selected,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .scaleEffect(min(1, 0.6 + 0.4 * amount / threshold))
+                        .opacity(min(1, Double(amount / threshold)))
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                        #if targetEnvironment(simulator)
+                        .onAppear { revealedHint = true }
+                        #endif
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .contain)
+            #if targetEnvironment(simulator)
+            .accessibilityValue(revealedHint ? "swipe-hint-shown" : "")
+            #endif
+        if #available(iOS 18.0, *) {
+            header.gesture(HeaderPan { pan in
+                let delta = pan.translation(in: nil)
+                let length = distance(delta.x, delta.y)
+                switch pan.state {
+                case .began, .changed:
+                    pull = length
+                default:
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { pull = 0 }
+                    if pan.state == .ended && length >= threshold { hide() }
+                }
+            })
+        } else {
+            header.simultaneousGesture(DragGesture(minimumDistance: 18, coordinateSpace: .global)
+                .updating($legacyPull) { value, state, _ in
+                    state = distance(value.translation.width, value.translation.height)
+                }
+                .onEnded { value in
+                    if distance(value.translation.width, value.translation.height) >= threshold { hide() }
+                })
+        }
+    }
+}
+
+// Let vertical scrolls, taps on the focus button and two-finger zoom start
+// normally. iOS 18+ can reject the pan before it takes over the ScrollView.
+@available(iOS 18.0, *)
+private struct HeaderPan: UIGestureRecognizerRepresentable {
+    let update: (UIPanGestureRecognizer) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        update(recognizer)
+    }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: nil)
+            return -velocity.x > abs(velocity.y) * 1.5
+        }
     }
 }
 

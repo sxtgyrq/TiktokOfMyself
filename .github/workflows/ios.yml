@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
-      - name: Exercise natural audio completion, tap and swipe dismissal on iPhone
+      - name: Exercise market intro and chart header gestures on iPhone
         run: |
           set -euo pipefail
           # Start the fixture before CoreSimulator consumes the cold runner's resources.

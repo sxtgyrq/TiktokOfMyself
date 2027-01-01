@@ -52,7 +52,17 @@ struct DiagramView: View {
     init(api: DiagramAPI, close: @escaping () -> Void) {
         self.api = api
         self.close = close
-        let display = DiagramPreferences.load(for: api.base)
+        var display = DiagramPreferences.load(for: api.base)
+        #if targetEnvironment(simulator)
+        if api.base == DiagramAPI.simulatorFixture.base,
+           ProcessInfo.processInfo.arguments.contains("--test-btc-header-swipe") {
+            display = DiagramPreferences()
+            display.filters.selected = [60, 45, 40, 30, 20, 15, 10, 5, 2, 1]
+            display.folded = true
+            display.zoom = 2
+            display.showTrace = false
+        }
+        #endif
         _filters = State(initialValue: display.filters)
         _folded = State(initialValue: display.folded)
         _showTrace = State(initialValue: display.showTrace)
@@ -414,7 +424,8 @@ struct DiagramView: View {
                      pinch: { value, anchor, fraction in
                          guard requestedHours == nil else { return }
                          timeline.scale(to: value, anchor: anchor, fraction: fraction)
-                     })
+                     },
+                     hidePeriod: { filters.selected.remove($0) })
             .id(focusGeneration)
     }
 

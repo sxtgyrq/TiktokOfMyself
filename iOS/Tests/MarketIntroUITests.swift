@@ -64,4 +64,78 @@ final class MarketIntroUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: end)
         checkChart(app, outcome: "skipped")
     }
+
+    private func launchSplitCharts() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--test-btc-diagram", "--test-btc-header-swipe"]
+        app.launch()
+        return app
+    }
+
+    func testVerticalDragStartingOnHeaderScrollsTheCharts() {
+        let app = launchSplitCharts()
+        let elements = app.descendants(matching: .any)
+        let header = elements.matching(identifier: "periodHeader-45").firstMatch
+        let next = elements.matching(identifier: "periodHeader-40").firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 12))
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        let before = next.frame.minY
+        let start = header.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        // Hold before release to avoid flinging the observed rows off screen.
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -94)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(header.exists)
+        XCTAssertLessThan(next.frame.minY, before - 35)
+    }
+
+    func testOnlyLeftSwipeOnPeriodHeaderHidesItsChart() {
+        let app = launchSplitCharts()
+        let elements = app.descendants(matching: .any)
+        let hour = elements.matching(identifier: "periodHeader-60").firstMatch
+        let header = elements.matching(identifier: "periodHeader-45").firstMatch
+        let plot = elements.matching(identifier: "periodPlot-45").firstMatch
+        let next = elements.matching(identifier: "periodHeader-40").firstMatch
+        for item in [hour, header, plot, next] {
+            XCTAssertTrue(item.waitForExistence(timeout: 12))
+        }
+        let originalY = header.frame.minY
+        let hourY = hour.frame.minY
+        XCTAssertGreaterThan(next.frame.minY, originalY)
+
+        // Exercise the same horizontal movement on the plot and its readout.
+        // Start on the S5 side, away from the button that focuses a period.
+        let right = CGVector(dx: 0.86, dy: 0.5)
+        let left = CGVector(dx: 0.30, dy: 0.5)
+        plot.coordinate(withNormalizedOffset: right).press(
+            forDuration: 0.08, thenDragTo: plot.coordinate(withNormalizedOffset: left))
+        XCTAssertTrue(header.exists)
+        header.coordinate(withNormalizedOffset: left).press(
+            forDuration: 0.08, thenDragTo: header.coordinate(withNormalizedOffset: right))
+        XCTAssertTrue(header.exists)
+        let start = header.coordinate(withNormalizedOffset: right)
+        // Hold a partial drag. The hidden-eye affordance must appear while
+        // the finger is down, but a sub-threshold release must keep the row.
+        XCTAssertNotEqual(header.value as? String, "swipe-hint-shown")
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: -32, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.55)
+        XCTAssertTrue(header.exists)
+        XCTAssertEqual(header.value as? String, "swipe-hint-shown")
+        XCTAssertEqual(header.frame.minY, originalY, accuracy: 3)
+        capture("before-header-swipe")
+
+        header.coordinate(withNormalizedOffset: right).press(
+            forDuration: 0.08, thenDragTo: header.coordinate(withNormalizedOffset: left))
+        XCTAssertTrue(header.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(plot.exists)
+        // Wait for the row fade and the following slide to settle.
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(hour.frame.minY, hourY, accuracy: 3)
+        XCTAssertEqual(next.frame.minY, originalY, accuracy: 3)
+        capture("after-header-swipe")
+
+        next.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+        XCTAssertTrue(hour.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["显示同组全部周期"].waitForExistence(timeout: 5))
+    }
 }
