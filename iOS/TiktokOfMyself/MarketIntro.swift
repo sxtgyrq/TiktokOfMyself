@@ -10,6 +10,7 @@ struct MarketEntry: View {
     // Keep the existing plot-only tests independent of the audio fixture.
     @State private var outcome: IntroOutcome? = ProcessInfo.processInfo.arguments.contains("--test-btc-diagram")
         ? .skipped : nil
+    @State private var shownCues = ""
     #else
     @State private var outcome: IntroOutcome?
     #endif
@@ -20,12 +21,20 @@ struct MarketEntry: View {
                 #if targetEnvironment(simulator)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("marketChart")
-                .accessibilityValue(outcome?.rawValue ?? "")
+                .accessibilityValue(outcome == .completed ? "completed" + shownCues : outcome?.rawValue ?? "")
                 #endif
                 .allowsHitTesting(outcome != nil)
                 .accessibilityHidden(outcome == nil)
             if outcome == nil {
+                #if targetEnvironment(simulator)
+                // Observe the rendered timeline here. Polling a short-lived label
+                // through XCTest can miss it when a screenshot takes seconds.
+                MarketIntro(next: { outcome = $0 }, reportCue: { cue in
+                    if cue > 0 && !shownCues.hasSuffix("-\(cue)") { shownCues += "-\(cue)" }
+                })
+                #else
                 MarketIntro { outcome = $0 }
+                #endif
             }
         }
     }
@@ -109,6 +118,9 @@ private final class IntroAudio: NSObject, ObservableObject, AVAudioPlayerDelegat
 
 private struct MarketIntro: View {
     let next: (IntroOutcome) -> Void
+    #if targetEnvironment(simulator)
+    let reportCue: (Int) -> Void
+    #endif
     @StateObject private var audio = IntroAudio()
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -119,6 +131,9 @@ private struct MarketIntro: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: phase != .active)) { _ in
             let clock = IntroClock(time: audio.time, duration: audio.duration, reduced: reduceMotion)
             IntroFrame(clock: clock)
+                #if targetEnvironment(simulator)
+                .onChange(of: clock.cue, initial: true) { _, cue in reportCue(cue) }
+                #endif
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel("跳过开场，进入实时行情")
@@ -258,8 +273,8 @@ private struct Sky: View {
         Canvas { context, size in
             context.translateBy(x: size.width / 2, y: size.height / 2)
             context.scaleBy(x: size.width / 360, y: size.height / 360)
-            glow(&context, .zero, radius: 228, tint: mint.opacity(0.14))
-            glow(&context, CGPoint(x: -64, y: -40), radius: 166, tint: ice.opacity(0.13))
+            glow(&context, .zero, radius: 180, tint: mint.opacity(0.17))
+            glow(&context, CGPoint(x: -44, y: -36), radius: 136, tint: ice.opacity(0.13))
             for i in 0..<88 {
                 let n = Double(i)
                 let angle = n * 2.4 + motion * (0.018 + n.truncatingRemainder(dividingBy: 3) * 0.005)

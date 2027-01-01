@@ -28,22 +28,14 @@ final class MarketIntroUITests: XCTestCase {
 
     func testPlaybackFollowsAudioAndFinishesNaturally() {
         let app = launchIntro()
-        let intro = app.buttons["marketIntro"]
-        // XCTest can attach after the first 1.60 seconds on a cold simulator.
-        if intro.value as? String == "0" { capture("0") }
-        for stage in ["1", "2", "3"] {
-            let deadline = ProcessInfo.processInfo.systemUptime + 5
-            while intro.value as? String != stage {
-                guard ProcessInfo.processInfo.systemUptime < deadline else {
-                    XCTFail("Did not reach intro stage \(stage)")
-                    return
-                }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-            capture(stage)
-        }
-        // Only the audio player's success callback can produce "completed".
-        checkChart(app, outcome: "completed")
+        // Capture independent visual samples. The asserted order comes from the
+        // actual rendered frames, regardless of the simulator's screenshot speed.
+        capture("opening")
+        Thread.sleep(forTimeInterval: 2.0)
+        capture("middle")
+        Thread.sleep(forTimeInterval: 2.0)
+        capture("late")
+        checkChart(app, outcome: "completed-1-2-3")
         capture("completed")
     }
 
