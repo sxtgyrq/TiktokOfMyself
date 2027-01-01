@@ -4,6 +4,60 @@
     classes = {};
     objectVersion = 56;
     objects = {
+        10A100000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/MarketIntroUITests.swift; sourceTree = "<group>"; };
+        10A100000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MarketIntroUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        10A100000000000000000003 = {isa = PBXBuildFile; fileRef = 10A100000000000000000001; };
+        10A100000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (10A100000000000000000003,); runOnlyForDeploymentPostprocessing = 0; };
+        10A100000000000000000005 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        10A100000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        10A100000000000000000007 = {
+            isa = PBXContainerItemProxy;
+            containerPortal = 000000000000000000000009;
+            proxyType = 1;
+            remoteGlobalIDString = 000000000000000000000008;
+            remoteInfo = TiktokOfMyself;
+        };
+        10A100000000000000000008 = {isa = PBXTargetDependency; target = 000000000000000000000008; targetProxy = 10A100000000000000000007; };
+        10A100000000000000000009 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 10A10000000000000000000A;
+            buildPhases = (10A100000000000000000004, 10A100000000000000000005, 10A100000000000000000006,);
+            buildRules = ();
+            dependencies = (10A100000000000000000008,);
+            name = MarketIntroUITests;
+            productName = MarketIntroUITests;
+            productReference = 10A100000000000000000002;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        10A10000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (10A10000000000000000000B, 10A10000000000000000000C,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        10A10000000000000000000B = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_BUNDLE_IDENTIFIER = com.sxtgyrq.TiktokOfMyself.MarketIntroUITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                TARGETED_DEVICE_FAMILY = 1;
+                TEST_TARGET_NAME = TiktokOfMyself;
+            };
+            name = Debug;
+        };
+        10A10000000000000000000C = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                GENERATE_INFOPLIST_FILE = YES;
+                PRODUCT_BUNDLE_IDENTIFIER = com.sxtgyrq.TiktokOfMyself.MarketIntroUITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                TARGETED_DEVICE_FAMILY = 1;
+                TEST_TARGET_NAME = TiktokOfMyself;
+            };
+            name = Release;
+        };
+        0000000000000000000000C1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketIntro.swift; sourceTree = "<group>"; };
+        0000000000000000000000C2 = {isa = PBXFileReference; lastKnownFileType = audio.m4a; path = MarketIntro.m4a; sourceTree = "<group>"; };
+        0000000000000000000000D1 = {isa = PBXBuildFile; fileRef = 0000000000000000000000C1; };
+        0000000000000000000000D2 = {isa = PBXBuildFile; fileRef = 0000000000000000000000C2; };
         0000000000000000000000A2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadView.swift; sourceTree = "<group>"; };
         0000000000000000000000A4 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferPanel.swift; sourceTree = "<group>"; };
         0000000000000000000000A3 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploads.swift; sourceTree = "<group>"; };
@@ -42,11 +96,11 @@
         000000000000000000000071 = {isa = PBXBuildFile; fileRef = 000000000000000000000067; };
         000000000000000000000072 = {isa = PBXBuildFile; fileRef = 000000000000000000000068; };
         000000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TiktokOfMyself.app; sourceTree = BUILT_PRODUCTS_DIR; };
-        000000000000000000000002 = {isa = PBXGroup; children = (000000000000000000000003, 000000000000000000000004,); sourceTree = "<group>"; };
-        000000000000000000000003 = {isa = PBXGroup; children = (000000000000000000000088, 0000000000000000000000A2, 0000000000000000000000A4, 0000000000000000000000A3, 0000000000000000000000A1, 000000000000000000000087, 000000000000000000000080, 000000000000000000000081, 000000000000000000000082, 000000000000000000000083, 000000000000000000000084, 000000000000000000000085, 000000000000000000000086, 000000000000000000000064, 000000000000000000000065, 000000000000000000000066, 000000000000000000000067, 000000000000000000000068, 000000000000000000000069,); path = TiktokOfMyself; sourceTree = "<group>"; };
-        000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000001,); name = Products; sourceTree = "<group>"; };
-        000000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000098, 0000000000000000000000B2, 0000000000000000000000B4, 0000000000000000000000B3, 0000000000000000000000B1, 000000000000000000000097, 000000000000000000000090, 000000000000000000000091, 000000000000000000000092, 000000000000000000000093, 000000000000000000000094, 000000000000000000000095, 000000000000000000000096, 00000000000000000000006E, 00000000000000000000006F, 000000000000000000000070, 000000000000000000000071,); runOnlyForDeploymentPostprocessing = 0; };
-        000000000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000072,); runOnlyForDeploymentPostprocessing = 0; };
+        000000000000000000000002 = {isa = PBXGroup; children = (000000000000000000000003, 000000000000000000000004, 10A100000000000000000001,); sourceTree = "<group>"; };
+        000000000000000000000003 = {isa = PBXGroup; children = (0000000000000000000000C1, 0000000000000000000000C2, 000000000000000000000088, 0000000000000000000000A2, 0000000000000000000000A4, 0000000000000000000000A3, 0000000000000000000000A1, 000000000000000000000087, 000000000000000000000080, 000000000000000000000081, 000000000000000000000082, 000000000000000000000083, 000000000000000000000084, 000000000000000000000085, 000000000000000000000086, 000000000000000000000064, 000000000000000000000065, 000000000000000000000066, 000000000000000000000067, 000000000000000000000068, 000000000000000000000069,); path = TiktokOfMyself; sourceTree = "<group>"; };
+        000000000000000000000004 = {isa = PBXGroup; children = (000000000000000000000001, 10A100000000000000000002,); name = Products; sourceTree = "<group>"; };
+        000000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (0000000000000000000000D1, 000000000000000000000098, 0000000000000000000000B2, 0000000000000000000000B4, 0000000000000000000000B3, 0000000000000000000000B1, 000000000000000000000097, 000000000000000000000090, 000000000000000000000091, 000000000000000000000092, 000000000000000000000093, 000000000000000000000094, 000000000000000000000095, 000000000000000000000096, 00000000000000000000006E, 00000000000000000000006F, 000000000000000000000070, 000000000000000000000071,); runOnlyForDeploymentPostprocessing = 0; };
+        000000000000000000000006 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (0000000000000000000000D2, 000000000000000000000072,); runOnlyForDeploymentPostprocessing = 0; };
         000000000000000000000007 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
         000000000000000000000008 = {
             isa = PBXNativeTarget;
@@ -61,7 +115,7 @@
         };
         000000000000000000000009 = {
             isa = PBXProject;
-            attributes = { LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+            attributes = { LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = { 10A100000000000000000009 = { CreatedOnToolsVersion = 16.0; TestTargetID = 000000000000000000000008; }; }; };
             buildConfigurationList = 00000000000000000000000A;
             compatibilityVersion = "Xcode 14.0";
             developmentRegion = "zh-Hans";
@@ -71,7 +125,7 @@
             productRefGroup = 000000000000000000000004;
             projectDirPath = "";
             projectRoot = "";
-            targets = (000000000000000000000008,);
+            targets = (000000000000000000000008, 10A100000000000000000009,);
         };
         00000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000C, 00000000000000000000000D,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
         00000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000E, 00000000000000000000000F,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

@@ -48,7 +48,7 @@ struct MyselfApp: App {
                 if let upload {
                     UploadView(link: upload) { self.upload = nil }
                 } else if let diagram {
-                    DiagramView(api: diagram) { self.diagram = nil }
+                    MarketEntry(api: diagram) { self.diagram = nil }
                 } else if let feed {
                     FeedView(feed: feed) { self.feed = nil }
                 } else {
@@ -74,7 +74,8 @@ struct MyselfApp: App {
                     if let draft = try? TransferFile.stage(file) { transfers.submit([draft], to: .fixture) }
                 } else if ProcessInfo.processInfo.arguments.contains("--test-upload-page") {
                     upload = UploadLink.fixture
-                } else if ProcessInfo.processInfo.arguments.contains("--test-btc-diagram") {
+                } else if ProcessInfo.processInfo.arguments.contains("--test-btc-diagram") ||
+                            ProcessInfo.processInfo.arguments.contains("--test-btc-intro") {
                     diagram = DiagramAPI.simulatorFixture
                 }
             }
