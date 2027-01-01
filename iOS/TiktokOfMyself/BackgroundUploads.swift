@@ -112,8 +112,6 @@ final class BackgroundUploads: NSObject, ObservableObject, URLSessionTaskDelegat
         config.httpMaximumConnectionsPerHost = 2
         config.timeoutIntervalForResource = 24 * 3600
         config.timeoutIntervalForRequest = 90
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
         return URLSession(configuration: config, delegate: self, delegateQueue: .main)
     }()
 
@@ -293,6 +291,15 @@ final class BackgroundUploads: NSObject, ObservableObject, URLSessionTaskDelegat
         guard let id = task.taskDescription else { return }
         let http = task.response as? HTTPURLResponse
         let code = http?.statusCode
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--test-native-upload") {
+            let ns = error as NSError?
+            let result = "Upload HTTP \(code ?? 0), \(ns?.domain ?? "-") \(ns?.code ?? 0), \(ns?.localizedDescription ?? "-")"
+            let destination = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("native-status-\(task.taskIdentifier).txt")
+            try? Data((result + "\n").utf8).write(to: destination)
+        }
+        #endif
         let saved = code == 200 && http?.value(forHTTPHeaderField: "X-Upload-Saved") == "1"
         Task { @MainActor in
             guard let i = index(id), live[id] == nil || live[id] === task else { return }

@@ -131,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Upload-Key") != "0" * 32:
                 return self.reply({}, 403)
             if not self.path.endswith("/stream"):
-                return self.reply(dict(offset=4194304, saved=False, chunkSize=4194304))
+                return self.reply(dict(offset=getattr(self.server, "native_offset", 0), saved=False, chunkSize=4194304))
             offset = int(self.headers["X-Upload-Offset"])
             length = int(self.headers["Content-Length"])
             if offset == 0:
@@ -140,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.rfile.read(length) != b"S" * (5242880 - offset):
                 return self.reply({}, 400)
             if offset == 0:
+                self.server.native_offset = 4194304
                 print("Native first request interrupted", flush=True)
                 return self.reply({}, 503)
             if offset != 4194304 or length != 1048576:

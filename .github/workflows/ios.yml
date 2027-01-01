@@ -11,12 +11,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
-      - name: Start booting the iPhone simulator during compilation
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")))')
-          echo "device=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
       - name: Check upload QR parsing and navigation
         run: |
           xcrun --sdk macosx swiftc -parse-as-library iOS/TiktokOfMyself/UploadLink.swift \
@@ -65,12 +59,23 @@ jobs:
           path: TiktokOfMyself-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Start booting the iPhone simulator during compilation
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")))')
+          echo "device=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
       - name: Build and launch on iPhone Simulator
         run: |
           set -euo pipefail
           xcodebuild -quiet -project iOS/TiktokOfMyself.xcodeproj -scheme TiktokOfMyself \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath build CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/TiktokOfMyself.app
           xcrun simctl launch "$device" com.sxtgyrq.TiktokOfMyself
@@ -91,10 +96,12 @@ jobs:
             sleep 1
           done
           grep -Fxq idle "$appdata/Documents/upload-ready"
+          trap 'kill "$fixture" 2>/dev/null || true; cat "$log"; cat "$appdata"/Documents/native-status-*.txt || true' EXIT
           xcrun simctl io "$device" screenshot upload.png
           xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-native-upload
           for i in {1..60}; do
             if grep -q 'Native stream started' "$log"; then break; fi
+            if [[ -f "$appdata/Documents/native-status-4.txt" ]]; then break; fi
             sleep 1
           done
           grep -q 'Native stream started' "$log"
