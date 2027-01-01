@@ -106,6 +106,57 @@ def preview(rule):
                 matches=matches, points=[points[key] for key in sorted(points)])
 
 
+def check_breakout(rule):
+    assert set(rule) == {"id", "name", "periods", "enabled", "version", "indicator", "threshold",
+                         "strongThreshold", "consecutiveCount", "startTime", "endTime"}
+    assert rule["version"] == "2.0" and rule["indicator"] in ("L5", "S5")
+    assert 0 < rule["threshold"] < rule["strongThreshold"] <= 1
+    assert 1 <= rule["consecutiveCount"] <= 168
+
+
+def breakout_trace(rule, period, when, value, status):
+    l5, s5 = (value, 1-value) if rule["indicator"] == "L5" else (1-value, value)
+    width = max(1, rule["consecutiveCount"]-1) * period
+    return dict(minutes=period, end=when.isoformat(), start=(when - timedelta(minutes=width)).isoformat(),
+                status=status, streak=1, inWindow=True, l5=l5, s5=s5)
+
+
+def breakout_preview(rule):
+    # Same timestamp, two different periods. The phone must navigate to the
+    # selected match, not the first item at that timestamp.
+    check_breakout(rule)
+    when = (NOW - timedelta(days=2)).replace(hour=20, minute=0)
+    matches, points = [], []
+    direction = "long" if rule["indicator"] == "L5" else "short"
+    for period, kind, value in [(60, "alarm", 0.76), (30, "silent", 0.64)]:
+        assert period in rule["periods"]
+        for i, sample in enumerate([0.31, 0.46, 0.55, value, 0.47, 0.56, 0.45]):
+            time = when + timedelta(minutes=(i-3) * period)
+            pair = breakout_trace(rule, period, time, sample, kind)
+            points.append(dict(minutes=period, end=time.isoformat(), l5=pair["l5"], s5=pair["s5"]))
+        matches.append(dict(time=when.isoformat(), period=period, kind=kind, value=value, direction=direction,
+                            durationMinutes=period, ongoing=False, incomplete=False,
+                            traces=[breakout_trace(rule, period, when, value, kind)]))
+    matches[0]["simulation"] = dict(status="open", entryPrice=46000)
+    return dict(start=(NOW-timedelta(days=7)).isoformat(), end=NOW.isoformat(), total=2,
+                alarmTotal=1, silentTotal=1, matchLimit=20, dailyAverage=2/7,
+                shortestMinutes=30, longestMinutes=60, averageMinutes=45,
+                coveredMinutes=10080, windowMinutes=10080, coverage=1,
+                simulationSummary=dict(takeProfit=0, liquidation=0, open=1, pending=0, missing=0, ambiguous=0),
+                matches=matches, points=sorted(points, key=lambda p: p["end"]))
+
+
+def result_for_edit(rule):
+    if rule.get("version") == "2.0":
+        check_breakout(rule)
+        if rule["enabled"]:
+            traces = [breakout_trace(rule, p, close(p), 0.62, "silent") for p in rule["periods"]]
+            return dict(id=rule["id"], status="silent", delivery="监测中", traces=traces)
+    else:
+        assert not rule["enabled"] and rule["allowLong"] != rule["allowShort"]
+    return dict(id=rule["id"], status="disabled", delivery="已停用", traces=[])
+
+
 settings = alerts()
 toggle_mode = False
 edit_lock = Lock()
@@ -156,7 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 settings = toggle_alerts(44)
                 toggle_mode = True
             return self.reply({"revision": 44})
-        if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3", "/alerts/preview?v=4"):
+        if self.path not in ("/alerts?v=3", "/alerts/test?v=3", "/alerts/preview?v=3", "/alerts/preview?v=4",
+                             "/alerts?v=5", "/alerts/test?v=5", "/alerts/preview?v=5"):
             return self.reply({"error": "unknown route"}, 404)
         if not self.allowed():
             return self.reply({"error": "permission"}, 403)
@@ -164,9 +216,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "content type"}, 415)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path.startswith("/alerts/preview?"):
-            assert set(data) == {"rule"} and data["rule"]["allowLong"] != data["rule"]["allowShort"]
+            assert set(data) == {"rule"}
             rule = data["rule"]
-            modern = self.path == "/alerts/preview?v=4"
+            if rule.get("version") == "2.0":
+                assert self.path == "/alerts/preview?v=5"
+                return self.reply(breakout_preview(rule))
+            assert rule["allowLong"] != rule["allowShort"]
+            if self.path.endswith("v=5"):
+                assert rule["version"] == "1.0"
+            else:
+                assert "version" not in rule
+            modern = not self.path.endswith("v=3")
             if modern and rule["name"] in ("legacy403", "legacy404", "error422"):
                 return self.reply({"error": "fixture failure"}, int(rule["name"][-3:]))
             result = preview(rule)
@@ -199,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
                 second["simulation"] = dict(status="missing", missingTime=second["time"])
             print("Served read-only draft preview", flush=True)
             return self.reply(result)
-        if self.path == "/alerts/test?v=3":
+        if self.path.startswith("/alerts/test?"):
             if data != {}:
                 return self.reply({"error": "expected an empty object"}, 400)
             return self.reply({"message": "simulated"})
@@ -217,11 +277,14 @@ class Handler(BaseHTTPRequestHandler):
                 settings = expected
                 print(f"Toggle saved revision={revision} enabled={sum(r['enabled'] for r in rules)}", flush=True)
             else:
-                assert all(not r["enabled"] and r["allowLong"] != r["allowShort"] for r in rules)
-                results = [dict(id=r["id"], status="disabled", delivery="已停用", traces=[]) for r in rules]
+                if self.path.endswith("v=5"):
+                    assert all(r["version"] in ("1.0", "2.0") for r in rules)
+                else:
+                    assert all("version" not in r for r in rules)
+                results = [result_for_edit(r) for r in rules]
                 settings = dict(settings, revision=revision, rules=rules, results=results)
             saved = settings
-        self.reply(dict(saved, canEdit=True))
+        self.reply(dict(saved, canEdit=True, supportsBreakout=self.path.endswith("v=5")))
 
     def do_GET(self):
         # Standalone host stub to exercise the app's WebKit route without a PC.
@@ -242,11 +305,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        if self.path not in ("/data?v=3", "/alerts?v=3"):
+        if self.path not in ("/data?v=3", "/alerts?v=3", "/alerts?v=5"):
             self.send_error(404)
             return
         is_data = self.path.startswith("/data?")
-        self.reply(snapshot() if is_data else dict(settings, canEdit=self.allowed()))
+        self.reply(snapshot() if is_data else dict(settings, canEdit=self.allowed(),
+                                                  supportsBreakout=self.path.endswith("v=5")))
         print("Served diagram snapshot" if is_data else "Served alert rules", flush=True)
 
 

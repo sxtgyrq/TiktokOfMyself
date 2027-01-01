@@ -22,6 +22,7 @@ struct DiagramPlots: View {
     let replay: Int
     let footer: DiagramFooter
     var integralBounds: ClosedRange<Date>? = nil
+    var breakout: DiagramAlertRule? = nil
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var preview: Date?
@@ -286,6 +287,9 @@ struct DiagramPlots: View {
 
     private func plot(_ lines: [Int], _ scale: PlotScale) -> some View {
         let marker = inspect
+        let traceL5 = showL5 && (breakout?.allowLong ?? true)
+        let traceS5 = showS5 && (breakout?.allowShort ?? true)
+        let thresholds = (traceL5 || traceS5) && lines.contains(where: { traces[$0] != nil }) ? breakout : nil
         let tracks = lines.compactMap { minutes -> PlotTrace? in
             guard let trace = traces[minutes], trace.start <= scale.end, trace.end >= scale.start else { return nil }
             let path = trace.path(in: series[minutes] ?? [])
@@ -297,12 +301,17 @@ struct DiagramPlots: View {
             if measuring {
                 chart.paintInterval(&context, range: interval, fixed: selection.isFixed, firstPick: firstPick)
             }
-            chart.paint(&context, series: series, lines: lines, showL5: showL5, showS5: showS5)
+            chart.paint(&context, series: series, lines: lines, showL5: showL5, showS5: showS5, breakout: thresholds)
+            if let thresholds {
+                for track in tracks {
+                    chart.markBreakout(&context, track.trace, rule: thresholds)
+                }
+            }
         }
         .overlay {
-            if !tracks.isEmpty {
+            if !tracks.isEmpty && (traceL5 || traceS5) {
                 TraceOverlay(scale: scale, marker: marker, tracks: tracks, replay: replay,
-                             showL5: showL5, showS5: showS5)
+                             showL5: traceL5, showS5: traceS5)
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -663,8 +672,16 @@ private struct PlotDrawing {
 
     func y(_ value: Double) -> CGFloat { bottom - (bottom - top) * CGFloat(value) }
 
+    func markBreakout(_ context: inout GraphicsContext, _ trace: DiagramAlertTrace, rule: DiagramAlertRule) {
+        guard trace.status == "alarm" || trace.status == "silent", (scale.start...scale.end).contains(trace.end),
+              let value = rule.allowLong ? trace.l5 : trace.s5 else { return }
+        let ring = traceDot(scale.x(trace.end), y(value), 7)
+        let ink = trace.status == "alarm" ? 0xffb454 : 0x9cd4ff
+        context.stroke(ring, with: .color(plotColor(ink)), lineWidth: 2)
+    }
+
     func paint(_ context: inout GraphicsContext, series: [Int: [DiagramPoint]], lines: [Int],
-               showL5: Bool, showS5: Bool) {
+               showL5: Bool, showS5: Bool, breakout: DiagramAlertRule?) {
         guard height >= 60, scale.length > 40 else { return }
         let levels = height < 220 ? 2 : (height < 360 ? 4 : 10)
         for index in 0...levels {
@@ -678,6 +695,11 @@ private struct PlotDrawing {
         }
         for tick in scale.ticks {
             context.plotRule(tick.x, top, tick.x, bottom, tick.midnight ? 0x44546c : 0x202e40)
+        }
+        if let breakout {
+            let threshold = y(breakout.threshold), strong = y(breakout.strongThreshold)
+            context.plotRule(scale.left, threshold, scale.right, threshold, 0x90c5ef, dash: [5, 4])
+            context.plotRule(scale.left, strong, scale.right, strong, 0xffb454, dash: [2, 4])
         }
         var layer = context
         layer.clip(to: Path(CGRect(x: scale.left - 1, y: top - 4, width: scale.length + 6, height: bottom - top + 8)))
@@ -944,6 +966,8 @@ private extension PlotDrawing {
         let text: String
         if let missing = trace.missing, !moving {
             text = (missing == trace.end ? "缺最新 " : "缺数据 ") + stamp(missing)
+        } else if trace.inWindow != nil, !moving {
+            text = trace.breakoutLabel + " · " + stamp(trace.end)
         } else if let hit {
             let prefix = dated ? String(plotStamp(hit).prefix(6)) : ""
             text = "交点 " + prefix + DiagramStyle.clock.string(from: hit)

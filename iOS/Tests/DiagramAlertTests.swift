@@ -6,6 +6,7 @@ struct DiagramAlertTests {
     static func main() async throws {
         try validatePayload()
         try validatePreviewLimits()
+        try validateBreakouts()
         checkPaths()
         #if DIAGRAM_FIXTURE
         try await checkEditor()
@@ -17,7 +18,7 @@ struct DiagramAlertTests {
     private static func checkEditor() async throws {
         let api = DiagramAPI.simulatorFixture
         let view = try await api.alerts()
-        precondition(view.canEdit == true && view.rules.count == 1)
+        precondition(view.canEdit == true && view.rules.count == 1 && view.supportsBreakout == true)
         var rule = view.rules[0]
         var draft = rule
         draft.minutes = 59
@@ -48,7 +49,7 @@ struct DiagramAlertTests {
         probe.periods = [1]
         for (name, limit) in [("legacy403", 10), ("legacy404", 10), ("limit7", 7)] {
             probe.name = name
-            let result = try await api.preview(probe)
+            let result = try await api.preview(probe, modern: false)
             precondition(result.matchLimit == limit && result.matches.count == 2)
             if limit == 10 {
                 precondition(result.simulationSummary == nil && result.matches[0].simulation == nil)
@@ -98,6 +99,36 @@ struct DiagramAlertTests {
         let afterClear = try await api.alerts()
         precondition(afterClear == cleared && afterClear.canEdit == true)
         print("Direct LAN editing, 60-period save, readback, conflict, test sound and clear passed")
+
+        var breakout = DiagramAlertRule(id: String(repeating: "b", count: 32), name: "跨夜测试",
+                                        periods: [60, 30], minutes: 0, allowLong: false, allowShort: true,
+                                        enabled: false, isBreakout: true, startTime: "16:00", endTime: "05:00")
+        let result = try await api.preview(breakout)
+        precondition(result.alarmTotal == 1 && result.silentTotal == 1 && result.total == 2)
+        precondition(result.simulationSummary?.open == 1)
+        let a = result.matches[0], b = result.matches[1]
+        precondition(a.time == b.time && a.id != b.id && a.period == 60 && b.period == 30)
+        precondition(a.kind == "alarm" && b.kind == "silent" && a.direction == "short")
+        precondition(a.simulation?.status == .untouched && b.simulation == nil)
+        precondition(a.traces[0].s5 == a.value && b.traces[0].s5 == b.value)
+        precondition(result.series[30]?.contains { $0.end == b.time && $0.s5 == b.value } == true)
+        let untouched = try await api.alerts()
+        precondition(untouched == cleared)
+        breakout.enabled = true
+        breakout.periods = Array(1...60)
+        let mixed = try await api.saveAlerts([rule, breakout], revision: cleared.revision)
+        precondition(mixed.rules == [rule, breakout] && mixed.results[0].status == "disabled")
+        precondition(mixed.results[1].traces.count == 60 && mixed.results[1].traces.allSatisfy { $0.streak == 1 })
+        breakout.threshold = 0.61
+        let revised = try await api.saveAlerts([rule, breakout], revision: mixed.revision, baseline: mixed.rules)
+        precondition(revised.rules == [rule, breakout] && revised.results[0] == mixed.results[0])
+        let saved = try await api.alerts()
+        precondition(saved == revised)
+        let restored = try await api.saveAlerts([rule], revision: saved.revision, baseline: saved.rules)
+        precondition(restored.rules == [rule])
+        let legacy = try await api.saveAlerts([rule], revision: restored.revision, modern: false)
+        precondition(legacy.rules == [rule] && legacy.supportsBreakout == false)
+        print("Mixed 1.0/2.0 rule edits, same-time matches, alarm-only simulations and legacy writes passed")
     }
     #endif
 
@@ -193,6 +224,41 @@ struct DiagramAlertTests {
         precondition((try? decode(1, 1, 1, simulations: [
             ["status": "missing", "missingTime": "2025-01-07T23:29:00"]
         ])) == nil)
+    }
+
+    private static func validateBreakouts() throws {
+        let json = """
+        {"revision":2,"supportsBreakout":true,"canEdit":true,"muted":false,
+         "rules":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"测试","version":"2.0",
+         "periods":[60],"indicator":"L5","threshold":0.6,"strongThreshold":0.7,"consecutiveCount":2,
+         "startTime":"16:00","endTime":"05:00","enabled":true}],
+         "results":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"alarm","delivery":"已处理",
+         "traces":[{"minutes":60,"start":"2026-12-31T23:00:00","end":"2027-01-01T00:00:00",
+         "l5":0.7,"s5":0.31,"streak":2,"inWindow":true,"status":"alarm"}]}]}
+        """
+        let snapshot = try DiagramAlertSnapshot.decode(Data(json.utf8))
+        let rule = snapshot.rules[0]
+        precondition(rule.isBreakout && rule.validBreakout && rule.allowLong && !rule.allowShort)
+        precondition(rule.windowLabel.contains("次日") && rule.lookback(60) == 60)
+        let trace = snapshot.results[0].traces[0]
+        precondition(trace.inWindow == true && trace.streak == 2 && trace.breakoutLabel == "已确认")
+        let encoded = try JSONEncoder().encode(rule)
+        let roundTrip = try JSONDecoder().decode(DiagramAlertRule.self, from: encoded)
+        precondition(rule == roundTrip)
+        let wire = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        precondition(wire["version"] as? String == "2.0" && wire["indicator"] as? String == "L5")
+        precondition(wire["minutes"] == nil && wire["allowLong"] == nil && wire["allowShort"] == nil)
+        precondition((try? DiagramAlertRule.encoder(modern: false).encode(rule)) == nil)
+        for (find, replace) in [
+            ("2.0\"", "3.0\""), ("16:00", "24:00"), ("05:00", "05:60"), ("16:00", "6:00"),
+            ("\"threshold\":0.6", "\"threshold\":0.7"), ("\"strongThreshold\":0.7", "\"strongThreshold\":1.2"),
+            ("\"consecutiveCount\":2", "\"consecutiveCount\":169"), ("L5", "B5"),
+            ("\"supportsBreakout\":true", "\"supportsBreakout\":false")
+        ] {
+            let invalid = json.replacingOccurrences(of: find, with: replace)
+            precondition((try? DiagramAlertSnapshot.decode(Data(invalid.utf8))) == nil, replace)
+        }
+        print("2.0 schema, Beijing overnight schedule and numeric bounds passed")
     }
 
     private static func validatePayload() throws {

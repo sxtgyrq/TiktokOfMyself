@@ -16,6 +16,7 @@ struct DiagramTraceBar: View {
         let gaps = result.traces.filter { $0.status == "missing" }.count
         if offline { return "预警离线" }
         if gaps > 0 { return "\(gaps) 个周期缺数据" }
+        if current.isBreakout { return "\(result.traces.filter { $0.status == "alarm" }.count) 个周期已确认" }
         return hits == 0 ? "无交点" : "\(hits) 个周期有交点"
     }
 
@@ -36,7 +37,8 @@ struct DiagramTraceBar: View {
                     }.frame(maxWidth: wide ? 125 : 78).frame(height: 30)
                 }.accessibilityLabel("选择追溯规则")
             } else if wide { Text(current.name).foregroundStyle(DiagramStyle.muted).lineLimit(1) }
-            Text("追溯 \(current.minutes) 分钟").fixedSize()
+            Text(current.isBreakout ? current.indicator + " ≥ " + String(current.threshold) :
+                 "追溯 \(current.minutes) 分钟").lineLimit(1)
             if wide || rules.count == 1 {
                 Text(summary).foregroundStyle(amber).lineLimit(1)
             }
@@ -89,6 +91,9 @@ struct DiagramAlertPanel: View {
     private var conflict: Bool { editing && snapshot != nil && original?.revision != snapshot?.revision }
     private var canEdit: Bool { !offline && snapshot?.canEdit == true && snapshot?.error == nil }
     private var compact: Bool { heightClass == .compact }
+    private var modern: Bool { original?.supportsBreakout == true }
+    private var breakoutCount: Int { draft.filter(\.isBreakout).count }
+    private var legacyCount: Int { draft.count - breakoutCount }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -153,11 +158,22 @@ struct DiagramAlertPanel: View {
         .task(id: canEdit) {
             guard canEdit, !editing, let snapshot else { return }
             let args = ProcessInfo.processInfo.arguments
-            let showPreview = args.contains("--test-btc-preview") || args.contains("--test-btc-match")
-            if args.contains("--test-btc-editor") || showPreview { begin(snapshot) }
+            let breakout = args.contains("--test-btc-breakout") || args.contains("--test-btc-breakoutMatch")
+            let showPreview = args.contains("--test-btc-preview") || args.contains("--test-btc-match") ||
+                args.contains("--test-btc-breakoutMatch")
+            if args.contains("--test-btc-editor") || showPreview || breakout { begin(snapshot) }
+            if breakout {
+                guard modern else { return }
+                addRule(breakout: true)
+                guard let rule = draft.last, rule.isBreakout, rule.inputError == nil else { return }
+                if !showPreview {
+                    try? await Task.sleep(for: .seconds(1))
+                    try? Data().write(to: URL.documentsDirectory.appending(path: "breakout-ready"))
+                }
+            }
             if showPreview {
                 try? await Task.sleep(for: .seconds(1))
-                if !Task.isCancelled, let rule = draft.first { openPreview(rule) }
+                if !Task.isCancelled, let rule = breakout ? draft.last : draft.first { openPreview(rule) }
             }
         }
         .task(id: snapshot?.revision) {
@@ -226,7 +242,8 @@ struct DiagramAlertPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(editing ? "编辑预警" : "预警状态").font(.headline)
                 if editing {
-                    Text("\(draft.count) / 12 组" + (changed ? " · 未保存" : ""))
+                    Text((modern ? "1.0　\(legacyCount)/12　 2.0　\(breakoutCount)/12" : "\(draft.count) / 12 组") +
+                         (changed ? " · 未保存" : ""))
                         .font(.caption).foregroundStyle(changed ? amber : DiagramStyle.muted)
                 } else if let snapshot {
                     Text("\(snapshot.rules.filter(\.enabled).count) / \(snapshot.rules.count) 组已启用" +
@@ -284,7 +301,9 @@ struct DiagramAlertPanel: View {
             if snapshot.rules.isEmpty {
                 Text(canEdit ? "还没有预警规则，点「编辑规则」添加。" : "还没有预警规则。")
             } else {
-                Text("各周期须持续同向且无交点。重播不会发送通知。")
+                Text(snapshot.supportsBreakout == true
+                     ? "1.0 各周期同向且无交点。2.0 各周期独立突破，全天监测，仅在设定时段推送。重播不发通知。"
+                     : "各周期须持续同向且无交点。重播不会发送通知。")
                 ForEach(snapshot.rules) { rule in
                     if let result = snapshot.results.first(where: { $0.id == rule.id }) {
                         RuleStatusCard(rule: rule, result: result, now: now,
@@ -298,7 +317,8 @@ struct DiagramAlertPanel: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("各周期从各自最新完结点向前追溯，须持续同向且无交点。保存后电脑才会应用修改。")
+            Text(modern ? "新增时选择预警版本。两种规则独立运行，保存后电脑才会应用修改。"
+                 : "各周期从各自最新完结点向前追溯，须持续同向且无交点。保存后电脑才会应用修改。")
             if draft.isEmpty { Text("没有规则。保存空列表会停止全部预警。").foregroundStyle(amber) }
             ForEach(draft) { rule in
                 let id = rule.id
@@ -333,8 +353,19 @@ struct DiagramAlertPanel: View {
                     .font(.caption).foregroundStyle(amber).padding(.horizontal, 12)
             }
             HStack(spacing: 12) {
-                Button("＋ 新增", action: addRule).disabled(draft.count >= 12)
-                Button("清空") { prompt = .clear }.foregroundStyle(DiagramStyle.short).disabled(draft.isEmpty)
+                if modern {
+                    Menu("＋ 新增") {
+                        Button("1.0  曲线持续同向") { addRule(breakout: false) }.disabled(legacyCount >= 12)
+                        Button("2.0  数值突破") { addRule(breakout: true) }.disabled(breakoutCount >= 12)
+                    }.disabled(legacyCount >= 12 && breakoutCount >= 12)
+                    Menu("清空") {
+                        Button("清空 1.0 规则", role: .destructive) { prompt = .clear(false) }.disabled(legacyCount == 0)
+                        Button("清空 2.0 规则", role: .destructive) { prompt = .clear(true) }.disabled(breakoutCount == 0)
+                    }.foregroundStyle(DiagramStyle.short).disabled(draft.isEmpty)
+                } else {
+                    Button("＋ 新增") { addRule(breakout: false) }.disabled(legacyCount >= 12)
+                    Button("清空") { prompt = .clear(false) }.foregroundStyle(DiagramStyle.short).disabled(draft.isEmpty)
+                }
                 Spacer(minLength: 0)
                 Button("重置") { prompt = .reset }.disabled(offline || snapshot == nil || snapshot?.error != nil)
                 Button("保存设置", action: validate)
@@ -356,13 +387,15 @@ struct DiagramAlertPanel: View {
         notice = nil
     }
 
-    private func addRule() {
-        guard draft.count < 12 else { return }
+    private func addRule(breakout: Bool) {
+        guard breakout ? (modern && breakoutCount < 12) : legacyCount < 12 else { return }
+        let prefix = breakout ? "数值突破" : "预警规则"
         var n = 1
-        while draft.contains(where: { $0.name == "预警规则 \(n)" }) { n += 1 }
+        while draft.contains(where: { $0.name == "\(prefix) \(n)" }) { n += 1 }
         let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-        draft.append(DiagramAlertRule(id: id, name: "预警规则 \(n)", periods: [60, 48, 30, 24],
-                                     minutes: 75, allowLong: true, allowShort: false, enabled: true))
+        draft.append(DiagramAlertRule(id: id, name: "\(prefix) \(n)", periods: [60, 48, 30, 24],
+                                     minutes: breakout ? 0 : 75, allowLong: true, allowShort: false,
+                                     enabled: true, isBreakout: breakout))
         expanded = id
     }
 
@@ -377,7 +410,8 @@ struct DiagramAlertPanel: View {
     private func validate() {
         guard canEdit, !conflict else { return }
         notice = nil
-        if let invalid = draft.first(where: { $0.inputError != nil }) {
+        let onlyBreakouts = modern && DiagramAlertRule.onlyBreakoutsChanged(from: original?.rules, to: draft)
+        if let invalid = draft.first(where: { (!onlyBreakouts || $0.isBreakout) && $0.inputError != nil }) {
             expanded = invalid.id
             notice = invalid.inputError
         } else { prompt = .save }
@@ -397,7 +431,7 @@ struct DiagramAlertPanel: View {
     }
 
     private enum Confirmation: Identifiable {
-        case remove(String), reset, clear, save, discard(Bool), test
+        case remove(String), reset, clear(Bool), save, discard(Bool), test
         var id: String { String(describing: self) }
     }
 
@@ -413,10 +447,13 @@ struct DiagramAlertPanel: View {
                 draft.removeAll { $0.id == id }
                 if expanded == id { expanded = nil }
             }
-        case .clear:
-            title = "清空草稿中的全部规则？"
-            message = "电脑仍会监测已保存的规则，直到你保存空列表。"
-            button = .destructive(Text("清空草稿")) { draft = []; expanded = nil }
+        case .clear(let breakout):
+            title = "清空草稿中的 \(breakout ? "2.0" : "1.0") 规则？"
+            message = "只清空此版本的规则，保存后生效。"
+            button = .destructive(Text("清空草稿")) {
+                draft.removeAll { $0.isBreakout == breakout }
+                expanded = nil
+            }
         case .reset:
             title = "重新载入电脑上的规则？"
             message = "本页尚未保存的修改将丢失。"
@@ -430,7 +467,8 @@ struct DiagramAlertPanel: View {
                 button = .destructive(Text("确认清空"), action: commit)
             } else {
                 title = "保存 \(draft.count) 组预警规则？"
-                message = "电脑将重置所有规则的提醒状态。当前满足条件的规则可能会再次推送。"
+                message = modern ? "仅修改 2.0 时保留 1.0 的提醒状态。修改 1.0 后，已满足条件的 1.0 规则可能再次推送。"
+                    : "电脑将重置所有规则的提醒状态。当前满足条件的规则可能会再次推送。"
                 button = .default(Text("确认保存"), action: commit)
             }
         case .discard(let close):
@@ -457,7 +495,9 @@ struct DiagramAlertPanel: View {
         guard let original, canEdit, !conflict else { return }
         let rules = draft.map { rule in
             var copy = rule
-            copy.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if original.rules.first(where: { $0.id == rule.id })?.name != rule.name {
+                copy.name = rule.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             return copy
         }
         run {
@@ -465,7 +505,7 @@ struct DiagramAlertPanel: View {
             finish(close: false)
             if rules.isEmpty { notice = "已清空预警设置。" }
             else if !rules.contains(where: \.enabled) { notice = "已保存，全部规则已停用。可点「编辑规则」重新启用。" }
-            else { notice = "预警已保存，电脑已重置提醒状态。" }
+            else { notice = "预警已保存，电脑正在监测。" }
         }
     }
 
@@ -489,7 +529,10 @@ private extension DiagramAlertRule {
         if title.isEmpty || title.utf16.count > 30 || title.rangeOfCharacter(from: .controlCharacters) != nil {
             return "请输入 1～30 个字符的规则名称。"
         }
-        if !(1...10080).contains(minutes) { return "追溯时长应为 1～10080 的整数分钟。" }
+        if isBreakout {
+            if !(1...168).contains(consecutiveCount) { return "连续次数应为 1～168 的整数。" }
+            if !validBreakout { return "普通阈值须大于 0，强突破值须高于普通阈值且不超过 1。" }
+        } else if !(1...10080).contains(minutes) { return "追溯时长应为 1～10080 的整数分钟。" }
         if allowLong == allowShort { return "此规则须从做多、做空中选择一个方向。" }
         if periods.isEmpty { return "请至少选择一个监测周期。" }
         return nil
@@ -526,7 +569,9 @@ private struct AlertRuleEditor: View {
                             Text(rule.name.isEmpty ? "未命名规则" : rule.name)
                                 .font(.system(size: 15, weight: .bold)).foregroundStyle(DiagramStyle.text)
                                 .lineLimit(1)
-                            Text("\(direction) · \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                            Text(rule.isBreakout
+                                 ? "2.0 · \(rule.indicator) ≥ \(String(rule.threshold)) · \(rule.periods.count) 个周期"
+                                 : "1.0 · \(direction) · \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
                                 .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
                         }
                         Spacer(minLength: 0)
@@ -575,22 +620,25 @@ private struct AlertRuleEditor: View {
                 Text("名称")
                 TextField("规则名称", text: $rule.name).submitLabel(.done).alertInput()
             }
-            HStack {
-                Text("追溯")
-                TextField("分钟数", text: Binding(
-                    get: { rule.minutes == 0 ? "" : String(rule.minutes) },
-                    set: { text in
-                        guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
-                        rule.minutes = Int(text) ?? 0
-                    }
-                )).keyboardType(.numberPad).alertInput().frame(width: 88)
-                Text("分钟（1～10080）").font(.caption)
+            if !rule.isBreakout {
+                HStack {
+                    Text("追溯")
+                    TextField("分钟数", text: Binding(
+                        get: { rule.minutes == 0 ? "" : String(rule.minutes) },
+                        set: { text in
+                            guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+                            rule.minutes = Int(text) ?? 0
+                        }
+                    )).keyboardType(.numberPad).alertInput().frame(width: 88)
+                    Text("分钟（1～10080）").font(.caption)
+                }
             }
             HStack {
-                Text("方向")
+                Text(rule.isBreakout ? "曲线" : "方向")
                 option(long: true)
                 option(long: false)
             }
+            if rule.isBreakout { BreakoutFields(rule: $rule) }
         }
     }
 
@@ -603,7 +651,8 @@ private struct AlertRuleEditor: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.body)
-                Text(long ? "做多 L5 > S5" : "做空 S5 > L5").fontWeight(.semibold)
+                Text(rule.isBreakout ? (long ? "L5 做多" : "S5 做空") : (long ? "做多 L5 > S5" : "做空 S5 > L5"))
+                    .fontWeight(.semibold)
                     .lineLimit(1).minimumScaleFactor(0.72)
             }.frame(maxWidth: .infinity, minHeight: 38)
                 .foregroundStyle(selected ? color : DiagramStyle.muted)
@@ -650,6 +699,86 @@ private struct AlertRuleEditor: View {
     }
 }
 
+private struct BreakoutFields: View {
+    @Binding var rule: DiagramAlertRule
+    private static let zone = TimeZone(secondsFromGMT: 8 * 3600)!
+    private static let time = DiagramStyle.beijing("HH:mm")
+
+    private func clock(_ field: Binding<String>) -> Binding<Date> {
+        Binding(get: { Self.time.date(from: field.wrappedValue) ?? .now },
+                set: { field.wrappedValue = Self.time.string(from: $0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                ThresholdField("普通阈值", value: $rule.threshold)
+                ThresholdField("强突破值", value: $rule.strongThreshold)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("连续次数")
+                    TextField("1～168", text: Binding(
+                        get: { rule.consecutiveCount > 0 ? String(rule.consecutiveCount) : "" },
+                        set: { text in
+                            guard text.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+                            rule.consecutiveCount = Int(text) ?? 0
+                        }
+                    )).keyboardType(.numberPad).alertInput()
+                }
+            }
+            Text(rule.consecutiveCount == 1
+                 ? "每个周期首次达到阈值即有声报警。回落至普通阈值以下后重新监测。"
+                 : "各周期首次达到普通阈值时静音提醒。连续达标或达到强突破值时有声报警，回落前不重复。")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("推送时段 · 北京时间").fontWeight(.semibold)
+                Spacer(minLength: 4)
+                Button("全天") {
+                    rule.startTime = "00:00"
+                    rule.endTime = "23:59"
+                }.foregroundStyle(DiagramStyle.blue).traceButton(false)
+            }
+            HStack(spacing: 4) {
+                DatePicker("开始时间", selection: clock($rule.startTime), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Text(rule.startTime > rule.endTime ? "至次日" : "至").lineLimit(1).minimumScaleFactor(0.7)
+                DatePicker("结束时间", selection: clock($rule.endTime), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+            }
+            .datePickerStyle(.compact)
+            .environment(\.timeZone, Self.zone)
+            .environment(\.locale, Locale(identifier: "zh_CN"))
+            .foregroundStyle(DiagramStyle.text)
+            Text("\(rule.windowLabel) · 含起止分钟。全天监测，时段外不发消息，之后也不补发。")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// Keep an unfinished decimal (for example "0.") while typing. Invalid edits
+// immediately invalidate the draft instead of saving the last valid threshold.
+private struct ThresholdField: View {
+    let title: String
+    @Binding var value: Double
+    @State private var text: String
+
+    init(_ title: String, value: Binding<Double>) {
+        self.title = title
+        _value = value
+        _text = State(initialValue: value.wrappedValue > 0 ? String(value.wrappedValue) : "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            TextField(title, text: Binding(get: { text }, set: { raw in
+                let normalized = raw.replacingOccurrences(of: ",", with: ".")
+                text = normalized
+                value = Double(normalized).flatMap { $0.isFinite ? $0 : nil } ?? 0
+            })).keyboardType(.decimalPad).alertInput()
+        }
+    }
+}
+
 private enum CheckKind: CaseIterable {
     case long, short, crossed, direction, latest, history
 
@@ -688,6 +817,7 @@ private struct RuleStatusCard: View {
     let preview, focus: () -> Void
 
     private var overall: (String, Color) {
+        if rule.isBreakout && rule.enabled { return ("2.0 · 各周期独立", DiagramStyle.blue) }
         switch result.status {
         case "disabled": return ("已停用", DiagramStyle.muted)
         case "missing": return ("数据不完整", amber)
@@ -714,7 +844,13 @@ private struct RuleStatusCard: View {
                     .background(overall.1.opacity(0.13), in: .rect(cornerRadius: 5)).fixedSize()
                 Spacer(minLength: 0)
             }
-            Text("\(rule.minutes) 分钟 · \(direction) · \(rule.periods.count) 个周期")
+            if rule.isBreakout {
+                Text("\(rule.indicator) ≥ \(String(rule.threshold)) · \(rule.consecutiveCount) 次确认 · 强突破 ≥ \(String(rule.strongThreshold))")
+                    .monospacedDigit()
+                Text("北京时间 \(rule.windowLabel) · \(rule.periods.count) 个周期")
+            } else {
+                Text("1.0 · \(rule.minutes) 分钟 · \(direction) · \(rule.periods.count) 个周期")
+            }
             if mixed { Text("各周期方向不一致，整组未满足").foregroundStyle(amber) }
             HStack {
                 Text(result.delivery)
@@ -730,9 +866,15 @@ private struct RuleStatusCard: View {
             }
             if rule.enabled {
                 Divider().overlay(DiagramStyle.border)
-                ForEach(CheckKind.allCases, id: \.self) { kind in
-                    let members = result.traces.filter { CheckKind($0, rule: rule) == kind }
-                    if !members.isEmpty { periodGroup(kind, members) }
+                if rule.isBreakout {
+                    ForEach(result.traces, id: \.minutes) { trace in
+                        breakoutStatus(trace)
+                    }
+                } else {
+                    ForEach(CheckKind.allCases, id: \.self) { kind in
+                        let members = result.traces.filter { CheckKind($0, rule: rule) == kind }
+                        if !members.isEmpty { periodGroup(kind, members) }
+                    }
                 }
             } else {
                 Text(rule.periods.map { $0 == 60 ? "1 小时" : "\($0) 分钟" }.joined(separator: "、"))
@@ -740,6 +882,22 @@ private struct RuleStatusCard: View {
         }
         .padding(12).background(DiagramStyle.panel, in: .rect(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DiagramStyle.border))
+    }
+
+    private func breakoutStatus(_ trace: DiagramAlertTrace) -> some View {
+        let value = rule.allowLong ? trace.l5 : trace.s5
+        let tone: Color = trace.status == "missing" ? amber : trace.status == "alarm" ?
+            (rule.allowLong ? DiagramStyle.long : DiagramStyle.short) : DiagramStyle.blue
+        return HStack(spacing: 6) {
+            Text(trace.minutes == 60 ? "1 小时" : "\(trace.minutes) 分钟").foregroundStyle(DiagramStyle.text)
+            Text(time(trace))
+            Text(value.map { String(format: "%.4f", $0) } ?? "—").foregroundStyle(DiagramStyle.text)
+            Spacer(minLength: 2)
+            Text(trace.breakoutLabel).fontWeight(.semibold)
+            if trace.inWindow == false { Text("时段外").foregroundStyle(amber) }
+        }
+        .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(tone)
+        .padding(7).background(tone.opacity(0.08), in: .rect(cornerRadius: 6))
     }
 
     private func periodGroup(_ kind: CheckKind, _ members: [DiagramAlertTrace]) -> some View {

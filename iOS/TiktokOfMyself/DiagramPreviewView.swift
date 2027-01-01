@@ -50,7 +50,7 @@ struct DiagramPreviewView: View {
     @State private var data: DiagramAlertPreview?
     @State private var error: String?
     @State private var retry = 0
-    @State private var path: [Date] = []
+    @State private var path: [DiagramAlertPreview.Match.ID] = []
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -75,8 +75,8 @@ struct DiagramPreviewView: View {
                     Button("返回预警") { dismiss() }
                 }
             }
-            .navigationDestination(for: Date.self) { time in
-                if let data, let match = data.matches.first(where: { $0.time == time }) {
+            .navigationDestination(for: DiagramAlertPreview.Match.ID.self) { id in
+                if let data, let match = data.matches.first(where: { $0.id == id }) {
                     DiagramMatchView(data: data, match: match, rule: rule)
                 }
             }
@@ -95,9 +95,9 @@ struct DiagramPreviewView: View {
                     if args.contains("--test-btc-preview") {
                         try? Data().write(to: URL.documentsDirectory.appending(path: "preview-ready"))
                     }
-                    if args.contains("--test-btc-match") {
+                    if args.contains("--test-btc-match") || args.contains("--test-btc-breakoutMatch") {
                         try await Task.sleep(for: .seconds(1))
-                        path = [first.time]
+                        path = [first.id]
                     }
                 }
                 #endif
@@ -112,13 +112,20 @@ struct DiagramPreviewView: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(rule.name).bold()
-                    Text("\(rule.allowLong ? "做多" : "做空") · 追溯 \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                    if rule.isBreakout {
+                        Text("2.0 · \(rule.indicator) ≥ \(String(rule.threshold)) · 连续 \(rule.consecutiveCount) 次 · 强突破 ≥ \(String(rule.strongThreshold))")
+                        Text("\(rule.periods.count) 个周期独立判断 · \(rule.windowLabel)")
+                    } else {
+                        Text("\(rule.allowLong ? "做多" : "做空") · 追溯 \(rule.minutes) 分钟 · \(rule.periods.count) 个周期")
+                    }
                     Text(DiagramStyle.date.string(from: data.start) + " – " +
                          DiagramStyle.date.string(from: data.end) + " 北京时间")
                         .font(.caption.monospacedDigit()).foregroundStyle(DiagramStyle.muted)
                 }
                 statistics(data)
-                Text("仅试算当前参数，不保存、不推送。连续满足只计一次。")
+                Text(rule.isBreakout
+                     ? "仅试算，不保存、不推送。静音和有声各计一次，只统计指定时段内的提醒，不补发。"
+                     : "仅试算当前参数，不保存、不推送。连续满足只计一次。")
                     .font(.caption).foregroundStyle(DiagramStyle.muted)
                 if data.coveredMinutes < data.windowMinutes {
                     Text("有 \(data.windowMinutes - data.coveredMinutes) 分钟缺少完整数据，含追溯所需的历史点。匹配次数和持续时长可能不完整。")
@@ -134,13 +141,13 @@ struct DiagramPreviewView: View {
                     }
                 }
                 if data.matches.isEmpty {
-                    Text(data.coveredMinutes == 0 ? "数据不足，暂时无法判断。" : "有完整数据的时段内未找到匹配。")
+                    Text(data.coveredMinutes == 0 && !rule.isBreakout ? "数据不足，暂时无法判断。" : "有完整数据的时段内未找到匹配。")
                         .padding(.vertical, 20).frame(maxWidth: .infinity)
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(data.matches) { match in
-                            NavigationLink(value: match.time) { row(match) }
-                            if match.time != data.matches.last?.time { Divider() }
+                            NavigationLink(value: match.id) { row(match) }
+                            if match.id != data.matches.last?.id { Divider() }
                         }
                     }.padding(.horizontal, 12)
                         .background(DiagramStyle.panel, in: .rect(cornerRadius: 12))
@@ -156,6 +163,13 @@ struct DiagramPreviewView: View {
                 metric("日均", String(format: "%.2f 次", data.dailyAverage))
                 metric("数据完整率", String(format: "%.2f%%", data.coverage * 100))
             }
+            if rule.isBreakout, let silent = data.silentTotal, let alarm = data.alarmTotal {
+                Divider()
+                HStack(spacing: 0) {
+                    metric("静音提醒", "\(silent) 次")
+                    metric("有声报警", "\(alarm) 次")
+                }
+            }
             Divider()
             HStack(spacing: 0) {
                 metric("最长持续", minutes(data.longestMinutes))
@@ -170,7 +184,8 @@ struct DiagramPreviewView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("历史模拟 · 近 7 天").font(.headline)
             if let summary = data.simulationSummary {
-                Text("统计全部 \(data.total) 次匹配").font(.caption).foregroundStyle(DiagramStyle.muted)
+                Text(rule.isBreakout ? "仅模拟 \(data.alarmTotal ?? 0) 次有声报警，静音提醒不开仓。" :
+                        "统计全部 \(data.total) 次匹配").font(.caption).foregroundStyle(DiagramStyle.muted)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 78, maximum: 126))], spacing: 10) {
                     ForEach(DiagramAlertPreview.Outcome.allCases, id: \.self) { status in
                         VStack(spacing: 2) {
@@ -218,7 +233,13 @@ struct DiagramPreviewView: View {
             HStack(spacing: 8) {
                 Text(DiagramStyle.date.string(from: match.time)).monospacedDigit()
                     .foregroundStyle(DiagramStyle.text)
-                Text(long ? "做多" : "做空").bold().foregroundStyle(long ? DiagramStyle.long : DiagramStyle.short)
+                if let period = match.period {
+                    Text(period == 60 ? "1 小时" : "\(period) 分钟").foregroundStyle(DiagramStyle.text)
+                    Text(match.kind == "alarm" ? "有声" : "静音").bold()
+                        .foregroundStyle(match.kind == "alarm" ? .orange : DiagramStyle.blue)
+                } else {
+                    Text(long ? "做多" : "做空").bold().foregroundStyle(long ? DiagramStyle.long : DiagramStyle.short)
+                }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(match.durationMinutes) 分钟").foregroundStyle(DiagramStyle.text)
@@ -226,6 +247,10 @@ struct DiagramPreviewView: View {
                     if match.ongoing { Text("持续中").font(.caption).foregroundStyle(DiagramStyle.blue) }
                 }
                 Image(systemName: "chevron.right").font(.caption)
+            }
+            if let value = match.value {
+                Text("\(rule.indicator) " + String(format: "%.4f", value))
+                    .font(.caption.monospacedDigit()).foregroundStyle(long ? DiagramStyle.long : DiagramStyle.short)
             }
             if let s = match.simulation {
                 HStack(spacing: 6) {
@@ -327,7 +352,7 @@ private struct DiagramMatchView: View {
         self.rule = rule
         traces = Dictionary(uniqueKeysWithValues: match.traces.map { ($0.minutes, $0) })
         let earliest = match.traces.map(\.start).min() ?? match.time
-        let step = Double((rule.periods.max() ?? 60) * 60)
+        let step = Double((match.period ?? rule.periods.max() ?? 60) * 60)
         let lower = min(data.start, earliest.addingTimeInterval(-step))
         let available = DateInterval(start: lower, end: data.end)
         let width = min(available.duration, max(1800, (match.time.timeIntervalSince(earliest) + step) * 1.8))
@@ -360,14 +385,16 @@ private struct DiagramMatchView: View {
                 }
             }
             Divider()
-            DiagramPlots(series: data.series, periods: focused.map { [$0] } ?? rule.periods.sorted(by: >),
-                         start: window.start, end: window.end, split: true, showL5: true, showS5: true,
+            DiagramPlots(series: data.series, periods: focused.map { [$0] } ?? match.traces.map(\.minutes).sorted(by: >),
+                         start: window.start, end: window.end, split: true,
+                         showL5: !rule.isBreakout || rule.allowLong, showS5: !rule.isBreakout || rule.allowShort,
                          locked: locked, toggleLock: { locked.toggle() },
                          focus: { focused = focused == $0 ? nil : $0; topPeriod = nil },
                          pan: pan, zoom: available.duration / window.duration,
                          cursor: $cursor, topPeriod: $topPeriod, legendPeriod: .constant(nil),
                          traces: traces, replay: replay,
-                         footer: DiagramFooter(data: nil, offline: false, locked: locked, cursor: $cursor))
+                         footer: DiagramFooter(data: nil, offline: false, locked: locked, cursor: $cursor),
+                         breakout: rule.isBreakout ? rule : nil)
         }
         .background(DiagramStyle.background.ignoresSafeArea())
         .foregroundStyle(DiagramStyle.text)
@@ -375,6 +402,11 @@ private struct DiagramMatchView: View {
         .navigationBarTitleDisplayMode(.inline)
         #if targetEnvironment(simulator)
         .onAppear {
+            if ProcessInfo.processInfo.arguments.contains("--test-btc-breakoutMatch"), rule.isBreakout,
+               cursor == match.time, match.kind == "alarm", match.period == 60, traces.count == 1,
+               traces[60]?.status == "alarm", window.contains(match.time) {
+                try? Data().write(to: URL.documentsDirectory.appending(path: "breakoutMatch-ready"))
+            }
             if ProcessInfo.processInfo.arguments.contains("--test-btc-match"), cursor == match.time,
                window.contains(match.time), !traces.isEmpty {
                 try? Data().write(to: URL.documentsDirectory.appending(path: "match-ready"))
@@ -388,7 +420,11 @@ private struct DiagramMatchView: View {
             HStack(spacing: 6) {
                 Text(match.direction == "long" ? "做多" : "做空")
                     .foregroundStyle(match.direction == "long" ? DiagramStyle.long : DiagramStyle.short)
-                Text("追溯 \(rule.minutes) 分钟")
+                if let value = match.value {
+                    Text((match.kind == "alarm" ? "有声 · " : "静音 · ") + rule.indicator + String(format: " %.4f", value))
+                } else {
+                    Text("追溯 \(rule.minutes) 分钟")
+                }
                 Spacer(minLength: 0)
                 Button { scale(2) } label: { Image(systemName: "minus").frame(width: 18) }
                     .accessibilityLabel("缩小").disabled(locked || window.duration >= available.duration)
@@ -403,6 +439,13 @@ private struct DiagramMatchView: View {
                 }.disabled(locked)
             }
             .font(.subheadline.bold()).buttonStyle(.bordered)
+            if rule.isBreakout {
+                HStack {
+                    Text("普通 ≥ " + String(rule.threshold)).foregroundStyle(DiagramStyle.blue)
+                    Text("连续 \(rule.consecutiveCount) 次").foregroundStyle(DiagramStyle.muted)
+                    Text("强突破 ≥ " + String(rule.strongThreshold)).foregroundStyle(.orange)
+                }.font(.caption.monospacedDigit())
+            }
             HStack {
                 Text(DiagramStyle.date.string(from: window.start) + " – " + DiagramStyle.date.string(from: window.end))
                     .monospacedDigit()

@@ -131,7 +131,9 @@ struct DiagramView: View {
         .sheet(isPresented: $sharing) { sharePanel }
         .sheet(isPresented: $showingAlerts) {
             DiagramAlertPanel(snapshot: alerts, offline: alertsUnavailable, now: timeline.latest?.now,
-                              save: saveAlerts, testSound: testAlertSound, preview: api.preview) { rule in
+                              save: saveAlerts, testSound: testAlertSound, preview: { rule in
+                try await api.preview(rule, modern: alerts?.supportsBreakout == true)
+            }) { rule in
                 showingAlerts = false
                 focusRule(rule)
             }
@@ -236,7 +238,8 @@ struct DiagramView: View {
                 showingAlerts = true
             }
             if args.contains("--test-btc-alerts") || args.contains("--test-btc-editor") ||
-               args.contains("--test-btc-preview") || args.contains("--test-btc-match") {
+               args.contains("--test-btc-preview") || args.contains("--test-btc-match") ||
+               args.contains("--test-btc-breakout") || args.contains("--test-btc-breakoutMatch") {
                 showingAlerts = true
             }
             if args.contains("--test-btc-save") || args.contains("--test-btc-restored") {
@@ -280,7 +283,8 @@ struct DiagramView: View {
            api.base != DiagramAPI.simulatorFixture.base { throw DiagramEditError.readOnly }
         #endif
         do {
-            let next = try await api.saveAlerts(rules, revision: revision)
+            let next = try await api.saveAlerts(rules, revision: revision, modern: alerts?.supportsBreakout == true,
+                                                baseline: alerts?.rules)
             alertGeneration += 1
             applyAlerts(next)
         } catch {
@@ -295,7 +299,7 @@ struct DiagramView: View {
 
     @MainActor private func testAlertSound() async throws {
         guard !alertsUnavailable, alerts?.canEdit == true else { throw DiagramEditError.readOnly }
-        try await api.testAlertSound()
+        try await api.testAlertSound(modern: alerts?.supportsBreakout == true)
     }
 
     // Never let a poll started before a save overwrite its response.
@@ -347,7 +351,8 @@ struct DiagramView: View {
         filters.split = true
         filters.long = true
         filters.short = true
-        timeline.focusTrace(minutes: rule.minutes, longestPeriod: rule.periods.max() ?? 60)
+        let longest = rule.periods.max() ?? 60
+        timeline.focusTrace(minutes: rule.lookback(longest), longestPeriod: longest)
         showTrace = true
         focusGeneration += 1
         replay += 1
@@ -375,7 +380,8 @@ struct DiagramView: View {
                      cursor: $timeline.cursor, topPeriod: $topPeriod, legendPeriod: $filters.legendPeriod,
                      traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
                          offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor),
-                     integralBounds: timeline.start...timeline.end)
+                     integralBounds: timeline.start...timeline.end,
+                     breakout: active?.isBreakout == true && !traces.isEmpty ? active : nil)
             .id(focusGeneration)
     }
 

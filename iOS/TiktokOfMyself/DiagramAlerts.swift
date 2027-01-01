@@ -16,7 +16,11 @@ enum DiagramEditError: LocalizedError {
 }
 
 extension DiagramAPI {
-    private struct Edit: Encodable { let revision: Int64; let rules: [DiagramAlertRule] }
+    private struct Edit: Encodable {
+        let revision: Int64
+        let rules: [DiagramAlertRule]
+        let scope: String?
+    }
     private struct Problem: Decodable { let error: String }
     private enum PreviewError: Error { case tryLegacy }
 
@@ -32,10 +36,11 @@ extension DiagramAPI {
         }
         let preview = path == "alerts/preview"
         let (data, response) = try await (preview ? Self.previewSession : Self.session).data(for: request)
-        if preview, response.url == url, let status = (response as? HTTPURLResponse)?.statusCode {
+        if response.url == url, let status = (response as? HTTPURLResponse)?.statusCode {
+            if version == "5", body == nil, [403, 404].contains(status) { throw PreviewError.tryLegacy }
             // Earlier monitors reject a newer query version before decoding the draft.
-            if version == "4", status == 403 || status == 404 { throw PreviewError.tryLegacy }
-            if status == 404 {
+            if preview, version == "4", status == 403 || status == 404 { throw PreviewError.tryLegacy }
+            if preview, status == 404 {
                 throw DiagramEditError.message("请先将监测电脑更新到支持「查找匹配位置」的版本。")
             }
         }
@@ -54,33 +59,49 @@ extension DiagramAPI {
     }
 
     func alerts() async throws -> DiagramAlertSnapshot {
-        let data = try await alertRequest("alerts")
-        return try DiagramAlertSnapshot.decode(data)
+        // Older servers may return a filtered 200 response to an unknown version.
+        // Never edit that partial view or silently retry a mutation as a legacy write.
+        do {
+            let data = try await alertRequest("alerts", version: "5")
+            struct Capabilities: Decodable { let supportsBreakout: Bool? }
+            if try JSONDecoder().decode(Capabilities.self, from: data).supportsBreakout == true {
+                return try DiagramAlertSnapshot.decode(data)
+            }
+        } catch PreviewError.tryLegacy {}
+        try Task.checkCancellation()
+        return try DiagramAlertSnapshot.decode(try await alertRequest("alerts"))
     }
 
-    func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64) async throws -> DiagramAlertSnapshot {
-        guard rules.allSatisfy({ $0.allowLong != $0.allowShort }) else {
+    func saveAlerts(_ rules: [DiagramAlertRule], revision: Int64, modern: Bool = true,
+                    baseline: [DiagramAlertRule]? = nil) async throws -> DiagramAlertSnapshot {
+        let onlyBreakouts = modern && DiagramAlertRule.onlyBreakoutsChanged(from: baseline, to: rules)
+        guard rules.allSatisfy({ $0.allowLong != $0.allowShort || (onlyBreakouts && !$0.isBreakout) }) else {
             throw DiagramEditError.message("每条规则只能选做多或做空。")
         }
-        let body = try JSONEncoder().encode(Edit(revision: revision, rules: rules))
-        let data = try await alertRequest("alerts", body: body)
+        guard rules.allSatisfy({ !$0.isBreakout || (modern && $0.validBreakout) }) else {
+            throw DiagramEditError.message("请检查突破参数及电脑端版本。")
+        }
+        let edit = Edit(revision: revision, rules: rules, scope: onlyBreakouts ? "2.0" : nil)
+        let body = try DiagramAlertRule.encoder(modern: modern).encode(edit)
+        let data = try await alertRequest("alerts", body: body, version: modern ? "5" : "3")
         return try DiagramAlertSnapshot.decode(data)
     }
 
-    func testAlertSound() async throws {
-        _ = try await alertRequest("alerts/test", body: Data("{}".utf8))
+    func testAlertSound(modern: Bool = true) async throws {
+        _ = try await alertRequest("alerts/test", body: Data("{}".utf8), version: modern ? "5" : "3")
     }
 
-    func preview(_ rule: DiagramAlertRule) async throws -> DiagramAlertPreview {
-        guard rule.allowLong != rule.allowShort, !rule.periods.isEmpty, (1...10080).contains(rule.minutes),
+    func preview(_ rule: DiagramAlertRule, modern: Bool = true) async throws -> DiagramAlertPreview {
+        guard rule.allowLong != rule.allowShort, !rule.periods.isEmpty,
+              rule.isBreakout ? (modern && rule.validBreakout) : (1...10080).contains(rule.minutes),
               rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else {
-            throw DiagramEditError.message("请检查追溯时长、方向和监测周期。")
+            throw DiagramEditError.message("请检查预警参数、监测周期及电脑端版本。")
         }
-        let body = try JSONEncoder().encode(["rule": rule])
+        let body = try DiagramAlertRule.encoder(modern: modern).encode(["rule": rule])
         let data: Data
         let legacy: Bool
         do {
-            data = try await alertRequest("alerts/preview", body: body, version: "4")
+            data = try await alertRequest("alerts/preview", body: body, version: modern ? "5" : "4")
             legacy = false
         } catch PreviewError.tryLegacy {
             try Task.checkCancellation()
@@ -165,9 +186,16 @@ struct DiagramAlertPreview {
     }
 
     struct Match: Decodable, Identifiable {
-        var id: Date { time }
+        struct ID: Hashable {
+            let time: Date
+            let period: Int?
+        }
+        var id: ID { ID(time: time, period: period) }
         let time: Date
         let direction: String
+        let period: Int?
+        let kind: String?
+        let value: Double?
         let durationMinutes: Int
         let ongoing, incomplete: Bool
         let traces: [DiagramAlertTrace]
@@ -182,6 +210,7 @@ struct DiagramAlertPreview {
         }
         let start, end: Date
         let total: Int
+        let silentTotal, alarmTotal: Int?
         let matchLimit: Int?
         let simulationRules: SimulationRules?
         let simulationSummary: SimulationSummary?
@@ -195,6 +224,7 @@ struct DiagramAlertPreview {
 
     let start, end: Date
     let total, matchLimit: Int
+    let silentTotal, alarmTotal: Int?
     let simulationRules: SimulationRules?
     let simulationSummary: SimulationSummary?
     let dailyAverage: Double
@@ -222,12 +252,18 @@ struct DiagramAlertPreview {
         guard p.windowMinutes == 10080, p.end.timeIntervalSince(p.start) == 604800,
               (0...p.windowMinutes).contains(p.coveredMinutes), (0...1).contains(p.coverage),
               (1...p.windowMinutes).contains(limit), !legacy || limit == 10,
-              (0...p.windowMinutes).contains(p.total),
+              (0...(p.windowMinutes * (rule.isBreakout ? rule.periods.count : 1))).contains(p.total),
               p.matches.count == min(p.total, limit),
-              p.dailyAverage >= 0, (1...10080).contains(rule.minutes),
+              p.dailyAverage >= 0, rule.isBreakout ? rule.validBreakout : (1...10080).contains(rule.minutes),
               !rule.periods.isEmpty, rule.allowLong != rule.allowShort,
               Set(rule.periods).count == rule.periods.count,
               rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }) else { throw invalid }
+        if rule.isBreakout {
+            guard !legacy, let silent = p.silentTotal, let alarm = p.alarmTotal,
+                  (0...p.total).contains(silent), alarm == p.total - silent,
+                  p.matches.filter({ $0.kind == "silent" }).count <= silent,
+                  p.matches.filter({ $0.kind == "alarm" }).count <= alarm else { throw invalid }
+        }
         var rules = p.simulationRules
         if let supplied = rules {
             guard supplied.version == "1.0", supplied.ruleType == "priceRatio",
@@ -240,19 +276,31 @@ struct DiagramAlertPreview {
         if let summary = p.simulationSummary {
             let counts = Outcome.allCases.map { summary[$0] }
             guard counts.allSatisfy({ (0...p.total).contains($0) }),
-                  counts.reduce(0, +) == p.total else { throw invalid }
+                  counts.reduce(0, +) == (rule.isBreakout ? (p.alarmTotal ?? 0) : p.total) else { throw invalid }
         }
         var previous = p.end.addingTimeInterval(60)
+        var identities = Set<Match.ID>()
         for match in p.matches {
-            guard match.time >= p.start, match.time < previous, match.time <= p.end,
+            guard match.time >= p.start, match.time <= previous, match.time <= p.end,
+                  identities.insert(match.id).inserted,
                   match.direction == (rule.allowLong ? "long" : "short"),
-                  (0...p.windowMinutes).contains(match.durationMinutes),
-                  match.traces.count == rule.periods.count,
-                  Set(match.traces.map(\.minutes)) == Set(rule.periods),
-                  match.traces.allSatisfy({
-                      $0.status == match.direction && $0.isValid(lookback: rule.minutes) &&
-                      $0.end <= match.time && match.time.timeIntervalSince($0.end) < Double($0.minutes * 60)
-                  }) else { throw invalid }
+                  (0...p.windowMinutes).contains(match.durationMinutes) else { throw invalid }
+            if rule.isBreakout {
+                guard let period = match.period, rule.periods.contains(period),
+                      match.kind == "silent" || match.kind == "alarm",
+                      match.kind == "alarm" || match.simulation == nil,
+                      let value = match.value, (0...1).contains(value),
+                      match.traces.count == 1, let trace = match.traces.first,
+                      trace.minutes == period, trace.end == match.time,
+                      trace.isValidBreakout(rule) else { throw invalid }
+            } else {
+                guard match.time < previous, match.traces.count == rule.periods.count,
+                      Set(match.traces.map(\.minutes)) == Set(rule.periods),
+                      match.traces.allSatisfy({
+                          $0.status == match.direction && $0.isValid(lookback: rule.minutes) &&
+                          $0.end <= match.time && match.time.timeIntervalSince($0.end) < Double($0.minutes * 60)
+                      }) else { throw invalid }
+            }
             if let s = match.simulation {
                 let prices = [s.entryPrice, s.takeProfitPrice, s.liquidationPrice, s.exitHigh, s.exitLow]
                 guard prices.compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 > 0 }),
@@ -278,6 +326,7 @@ struct DiagramAlertPreview {
         }
         DiagramPeriods.addExtras(to: &series, start: lower, hours: hours)
         return Self(start: p.start, end: p.end, total: p.total, matchLimit: limit,
+                    silentTotal: p.silentTotal, alarmTotal: p.alarmTotal,
                     simulationRules: rules, simulationSummary: p.simulationSummary, dailyAverage: p.dailyAverage,
                     shortestMinutes: p.shortestMinutes, longestMinutes: p.longestMinutes,
                     averageMinutes: p.averageMinutes, coveredMinutes: p.coveredMinutes,
@@ -292,9 +341,10 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
     let muted: Bool
     let canEdit: Bool?
     let error: String?
+    let supportsBreakout: Bool?
 
     static func decode(_ data: Data) throws -> DiagramAlertSnapshot {
-        guard data.count <= 512 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
+        guard data.count <= 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let text = try decoder.singleValueContainer().decode(String.self)
@@ -302,13 +352,16 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
         }
         let snapshot = try decoder.decode(Self.self, from: data)
         let rules = snapshot.rules, results = snapshot.results
-        guard snapshot.revision >= 0, rules.count <= 12, results.count == rules.count,
+        let breakoutCount = rules.filter(\.isBreakout).count
+        guard snapshot.revision >= 0, breakoutCount <= 12, rules.count - breakoutCount <= 12,
+              breakoutCount == 0 || snapshot.supportsBreakout == true, results.count == rules.count,
               Set(rules.map(\.id)).count == rules.count else { throw URLError(.cannotParseResponse) }
 
         for rule in rules {
             guard rule.id.utf8.count == 32, rule.id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   !rule.name.isEmpty, rule.name.utf16.count <= 30,
-                  (1...10080).contains(rule.minutes), rule.allowLong || rule.allowShort,
+                  rule.isBreakout ? rule.validBreakout : (1...10080).contains(rule.minutes),
+                  rule.allowLong || rule.allowShort,
                   !rule.periods.isEmpty, rule.periods.count <= DiagramPeriods.all.count,
                   rule.periods.allSatisfy({ DiagramPeriods.all.contains($0) }),
                   Set(rule.periods).count == rule.periods.count,
@@ -316,10 +369,11 @@ struct DiagramAlertSnapshot: Decodable, Equatable {
                 throw URLError(.cannotParseResponse)
             }
             if rule.enabled {
-                guard ["long", "short", "neutral", "missing"].contains(result.status),
+                let statuses = rule.isBreakout ? DiagramAlertTrace.breakoutStates : ["long", "short", "neutral", "missing"]
+                guard statuses.contains(result.status),
                       result.traces.count == rule.periods.count,
                       Set(result.traces.map(\.minutes)) == Set(rule.periods),
-                      result.traces.allSatisfy({ $0.isValid(lookback: rule.minutes) })
+                      result.traces.allSatisfy({ rule.isBreakout ? $0.isValidBreakout(rule) : $0.isValid(lookback: rule.minutes) })
                 else { throw URLError(.cannotParseResponse) }
             } else if result.status != "disabled" || !result.traces.isEmpty {
                 throw URLError(.cannotParseResponse)
@@ -334,6 +388,104 @@ struct DiagramAlertRule: Identifiable, Codable, Equatable {
     var periods: [Int]
     var minutes: Int
     var allowLong, allowShort, enabled: Bool
+    var isBreakout = false
+    var threshold = 0.6, strongThreshold = 0.7
+    var consecutiveCount = 2
+    var startTime = "00:00", endTime = "23:59"
+
+    var version: String { isBreakout ? "2.0" : "1.0" }
+    var indicator: String { allowLong ? "L5" : "S5" }
+    var validBreakout: Bool {
+        threshold > 0 && threshold < strongThreshold && strongThreshold <= 1 &&
+        (1...168).contains(consecutiveCount) && Self.validTime(startTime) && Self.validTime(endTime)
+    }
+    var windowLabel: String {
+        if startTime == "00:00" && endTime == "23:59" { return "全天" }
+        return startTime + " – " + (startTime > endTime ? "次日 " : "") + endTime
+    }
+    func lookback(_ period: Int) -> Int {
+        isBreakout ? max(1, consecutiveCount - 1) * period : minutes
+    }
+    static func onlyBreakoutsChanged(from baseline: [Self]?, to rules: [Self]) -> Bool {
+        guard let baseline, baseline.contains(where: \.isBreakout) || rules.contains(where: \.isBreakout) else {
+            return false
+        }
+        return baseline.filter { !$0.isBreakout } == rules.filter { !$0.isBreakout }
+    }
+    private static func validTime(_ text: String) -> Bool {
+        let fields = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 2, fields.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let h = Int(fields[0]), let m = Int(fields[1]) else { return false }
+        return h < 24 && m < 60
+    }
+}
+
+// Keep the two JSON schemas disjoint. In particular, no 1.0 lookback or
+// direction flags can leak into a 2.0 draft, even during a mixed-rule save.
+extension DiagramAlertRule {
+    private enum Key: String, CodingKey {
+        case version, id, name, periods, enabled, minutes, allowLong, allowShort
+        case indicator, threshold, consecutiveCount, strongThreshold, startTime, endTime
+    }
+    private static let legacy = CodingUserInfoKey(rawValue: "legacyDiagramRules")!
+
+    static func encoder(modern: Bool) -> JSONEncoder {
+        let encoder = JSONEncoder()
+        if !modern { encoder.userInfo[legacy] = true }
+        return encoder
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        let version = try c.decodeIfPresent(String.self, forKey: .version) ?? "1.0"
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        periods = try c.decode([Int].self, forKey: .periods)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        switch version {
+        case "1.0":
+            minutes = try c.decode(Int.self, forKey: .minutes)
+            allowLong = try c.decode(Bool.self, forKey: .allowLong)
+            allowShort = try c.decode(Bool.self, forKey: .allowShort)
+        case "2.0":
+            isBreakout = true
+            let series = try c.decode(String.self, forKey: .indicator)
+            guard series == "L5" || series == "S5" else { throw URLError(.cannotParseResponse) }
+            allowLong = series == "L5"
+            allowShort = series == "S5"
+            minutes = 0
+            threshold = try c.decode(Double.self, forKey: .threshold)
+            strongThreshold = try c.decode(Double.self, forKey: .strongThreshold)
+            consecutiveCount = try c.decode(Int.self, forKey: .consecutiveCount)
+            startTime = try c.decode(String.self, forKey: .startTime)
+            endTime = try c.decode(String.self, forKey: .endTime)
+        default:
+            throw DiagramEditError.message("预警规则版本不受支持，请更新独映。")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        if encoder.userInfo[Self.legacy] == nil {
+            try c.encode(version, forKey: .version)
+        } else if isBreakout { throw DiagramEditError.readOnly }
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(periods, forKey: .periods)
+        try c.encode(enabled, forKey: .enabled)
+        if isBreakout {
+            try c.encode(indicator, forKey: .indicator)
+            try c.encode(threshold, forKey: .threshold)
+            try c.encode(strongThreshold, forKey: .strongThreshold)
+            try c.encode(consecutiveCount, forKey: .consecutiveCount)
+            try c.encode(startTime, forKey: .startTime)
+            try c.encode(endTime, forKey: .endTime)
+        } else {
+            try c.encode(minutes, forKey: .minutes)
+            try c.encode(allowLong, forKey: .allowLong)
+            try c.encode(allowShort, forKey: .allowShort)
+        }
+    }
 }
 
 struct DiagramAlertResult: Decodable, Equatable {
@@ -354,6 +506,28 @@ struct DiagramAlertTrace: Decodable, Equatable {
     let crossingValue: Double?
     let missing: Date?
     let l5, s5: Double?
+    var streak: Int? = nil
+    var inWindow: Bool? = nil
+
+    fileprivate static let breakoutStates = ["waiting", "silent", "pending", "alarm", "missing"]
+
+    var breakoutLabel: String {
+        switch status {
+        case "alarm": return "已确认"
+        case "silent": return "首达 · 静音"
+        case "pending": return "连续 \(streak ?? 0) 次"
+        case "missing": return "缺少数据"
+        default: return "等待突破"
+        }
+    }
+
+    fileprivate func isValidBreakout(_ rule: DiagramAlertRule) -> Bool {
+        guard Self.breakoutStates.contains(status), DiagramPeriods.isAligned(end, minutes: minutes),
+              end.timeIntervalSince(start) == Double(rule.lookback(minutes) * 60),
+              crossing == nil, crossingValue == nil, (streak ?? 0) >= 0,
+              [l5, s5].compactMap({ $0 }).allSatisfy({ (0...1).contains($0) }) else { return false }
+        return status == "missing" || (l5 != nil && s5 != nil)
+    }
 
     fileprivate func isValid(lookback: Int) -> Bool {
         let step = TimeInterval(minutes * 60)
@@ -395,7 +569,7 @@ struct DiagramAlertTrace: Decodable, Equatable {
             if sample.end == start { break }
             next = next.addingTimeInterval(-step)
         }
-        guard let oldest = points.last, crossing != nil || missing != nil else {
+        guard let oldest = points.last, streak == nil, inWindow == nil, crossing != nil || missing != nil else {
             return DiagramTracePath(points: points, hits: [])
         }
 
