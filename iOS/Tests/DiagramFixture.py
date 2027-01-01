@@ -199,6 +199,20 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(dict(saved, canEdit=True))
 
     def do_GET(self):
+        # Standalone host stub to exercise the app's WebKit route without a PC.
+        if self.path == "/static/htmlpage.html":
+            html = b"""<!doctype html><meta name="viewport" content="width=device-width">
+            <script>window.addEventListener('load', () => {
+              if (location.hash === '#upload=' + '0'.repeat(32))
+                window.webkit.messageHandlers.uploadState.postMessage('idle');
+            });</script>"""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Duying-Upload", "1")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+            return
         if self.path == "/health":
             self.send_response(204)
             self.end_headers()

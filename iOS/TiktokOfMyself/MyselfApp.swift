@@ -31,22 +31,27 @@ struct MyselfApp: App {
     @UIApplicationDelegateAdaptor(OrientationDelegate.self) private var orientation
     @State private var feed: Feed?
     @State private var diagram: DiagramAPI?
+    @State private var upload: UploadLink?
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if let diagram {
+                if let upload {
+                    UploadView(link: upload) { self.upload = nil }
+                } else if let diagram {
                     DiagramView(api: diagram) { self.diagram = nil }
                 } else if let feed {
                     FeedView(feed: feed) { self.feed = nil }
                 } else {
-                    PairingView(paired: { feed = Feed(api: $0) }, chart: { diagram = $0 })
+                    PairingView(paired: { feed = Feed(api: $0) }, chart: { diagram = $0 }, transfer: { upload = $0 })
                 }
             }
             .onChange(of: diagram != nil) { _, active in orientation.showDiagram(active) }
             #if targetEnvironment(simulator)
             .onAppear {
-                if ProcessInfo.processInfo.arguments.contains("--test-btc-diagram") {
+                if ProcessInfo.processInfo.arguments.contains("--test-upload-page") {
+                    upload = UploadLink.fixture
+                } else if ProcessInfo.processInfo.arguments.contains("--test-btc-diagram") {
                     diagram = DiagramAPI.simulatorFixture
                 }
             }
@@ -59,7 +64,21 @@ struct MyselfApp: App {
 
 struct PairingView: View {
     private enum Target: String, Identifiable {
-        case video, btc
+        case video, btc, upload
+        var instruction: String {
+            switch self {
+            case .video: "扫描独映电脑端二维码"
+            case .btc: "扫描 BTC/USDT 图表上的局域网二维码"
+            case .upload: "扫描电脑上「上传到电脑」的二维码"
+            }
+        }
+        var placeholder: String {
+            switch self {
+            case .video: "粘贴电脑端配对链接"
+            case .btc: "粘贴 BTC/USDT 局域网地址"
+            case .upload: "粘贴上传程序显示的完整链接"
+            }
+        }
         var id: String { rawValue }
     }
     private struct ScanRequest: Equatable {
@@ -68,6 +87,7 @@ struct PairingView: View {
     }
     var paired: (LibraryAPI) -> Void
     var chart: (DiagramAPI) -> Void
+    var transfer: (UploadLink) -> Void
     @State private var link = ""
     @State private var preparing: ScanRequest?
     @State private var previous: DiagramAPI?
@@ -116,7 +136,7 @@ struct PairingView: View {
                     scanning = nil
                 }.ignoresSafeArea()
                 VStack(spacing: 12) {
-                    Text(target == .btc ? "扫描 BTC/USDT 图表上的局域网二维码" : "扫描独映电脑端二维码")
+                    Text(target.instruction)
                     Button("取消") { scanning = nil }
                 }.padding().background(.ultraThinMaterial, in: .rect(cornerRadius: 20)).padding()
             }
@@ -124,7 +144,7 @@ struct PairingView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Image("Mark").resizable().frame(width: 44, height: 44).clipShape(.rect(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 2) {
@@ -141,13 +161,13 @@ struct PairingView: View {
                 }
             }
             Spacer()
-            Text("只刷自己的\n视频。").font(.system(size: 50, weight: .bold)).lineSpacing(4)
-            Text("电脑打开独映，选择视频文件夹。\n让 iPhone 和电脑连接同一 Wi-Fi。")
+            Text("只刷自己的\n视频。").font(.system(size: 46, weight: .bold)).lineSpacing(2)
+            Text("让 iPhone 和电脑连接同一 Wi-Fi，\n扫描对应电脑程序中的二维码。")
                 .lineSpacing(6).foregroundStyle(.secondary)
             Spacer()
             if let problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
             if let target = entering {
-                TextField(target == .btc ? "粘贴 BTC/USDT 局域网地址" : "粘贴电脑端配对链接", text: $link)
+                TextField(target.placeholder, text: $link)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .keyboardType(.URL).padding().background(.white.opacity(0.08), in: .rect(cornerRadius: 14))
                     .onSubmit { connect(link, to: target) }
@@ -156,12 +176,18 @@ struct PairingView: View {
                 Button {
                     if let entering { connect(link, to: entering) } else { preparing = ScanRequest(target: .video) }
                 } label: {
-                    Label(entering == nil ? "扫描电脑二维码" : entering == .btc ? "连接 BTC/USDT" : "连接电脑",
+                    Label(entering == nil ? "扫描电脑二维码" : entering == .btc ? "连接 BTC/USDT" : entering == .upload ? "打开上传页" : "连接电脑",
                           systemImage: entering == nil ? "qrcode.viewfinder" : "link")
                         .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 17)
                         .foregroundStyle(Color.ink).background(Color.mintAccent, in: .rect(cornerRadius: 16))
                 }
                 if entering == nil {
+                    Button { preparing = ScanRequest(target: .upload) } label: {
+                        Label("扫码上传到电脑", systemImage: "arrow.up.doc")
+                            .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 16)
+                            .background(Color.mintAccent.opacity(0.09), in: .rect(cornerRadius: 16))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.mintAccent.opacity(0.7)))
+                    }
                     Button { preparing = ScanRequest(target: .btc, checkPrevious: true) } label: {
                         Label(preparing?.checkPrevious == true ? "正在检查上次地址…" : "扫描 BTC/USDT",
                               systemImage: "qrcode.viewfinder")
@@ -173,13 +199,19 @@ struct PairingView: View {
             }
             HStack(spacing: 18) {
                 if entering == nil {
-                    Button("粘贴配对链接") { enter(.video) }
-                    Button("粘贴图表地址") { enter(.btc) }
+                    Menu {
+                        Button("粘贴配对链接") { enter(.video) }
+                        Button("粘贴上传链接") { enter(.upload) }
+                        Button("粘贴图表地址") { enter(.btc) }
+                    } label: {
+                        Label("手动连接", systemImage: "link")
+                            .frame(minHeight: 44)
+                    }
                 } else {
                     Button("返回扫码") { enter(nil) }
                 }
             }.frame(maxWidth: .infinity)
-            Text("仅在可信局域网中使用，视频和图表通过 HTTP 传输。")
+            Text("仅在可信局域网使用，HTTP 传输未加密。")
                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
         }.padding(28)
     }
@@ -191,6 +223,15 @@ struct PairingView: View {
     }
 
     private func connect(_ value: String, to target: Target) {
+        if target != .btc, let endpoint = UploadLink(value) {
+            link = ""
+            transfer(endpoint)
+            return
+        }
+        if target == .upload {
+            problem = "请启动电脑上的 UploadToComputer，扫描上传二维码或粘贴完整链接。"
+            return
+        }
         if target == .btc {
             guard let api = DiagramAPI(value) else {
                 problem = "请扫描 BTC/USDT 图表左上角的二维码，或粘贴图表的局域网地址。"
@@ -221,7 +262,7 @@ struct PairingView: View {
         guard !Task.isCancelled else { return }
         guard permitted, DataScannerViewController.isAvailable else {
             enter(target)
-            problem = target == .btc ? "相机不可用，请粘贴图表的局域网地址。" : "相机不可用，请粘贴配对链接。"
+            problem = "相机不可用，请" + target.placeholder + "。"
             return
         }
         scanning = target

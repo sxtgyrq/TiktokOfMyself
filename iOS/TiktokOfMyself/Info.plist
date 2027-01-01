@@ -7,16 +7,18 @@
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.4.3</string>
-    <key>CFBundleVersion</key><string>13</string>
+    <key>CFBundleShortVersionString</key><string>1.5.0</string>
+    <key>CFBundleVersion</key><string>14</string>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations</key><array>
         <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
-    <key>NSCameraUsageDescription</key><string>扫描独映电脑端的配对二维码或 BTC/USDT 图表二维码。</string>
-    <key>NSLocalNetworkUsageDescription</key><string>连接你的电脑，读取视频、保存观看偏好或查看 BTC/USDT 实时图表。</string>
+    <key>NSCameraUsageDescription</key><string>扫描视频、上传或图表二维码，或拍摄要传到电脑的内容。</string>
+    <key>NSMicrophoneUsageDescription</key><string>录制要上传到自己电脑的视频时采集声音。</string>
+    <key>NSPhotoLibraryUsageDescription</key><string>选择要发送到自己电脑的照片和视频。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>连接你的电脑，读取视频、保存观看偏好、上传文件或查看 BTC/USDT 实时图表。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>
