@@ -9,6 +9,8 @@ struct UploadView: View {
     @State private var draft = "idle"
     @State private var leaving = false
     @State private var attempt = 0
+    @ObservedObject private var transfers = BackgroundUploads.shared
+    @State private var showTransfers = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +32,20 @@ struct UploadView: View {
                 }
             }.padding(.leading, 4).padding(.trailing, 18).padding(.vertical, 8)
             Divider()
+            if !loading && !failed {
+                Button { showTransfers = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.up.circle.fill").font(.title2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("后台上传").font(.headline)
+                            Text(transfers.pendingCount > 0 ? "查看 \(transfers.pendingCount) 个待完成的任务" : "选择照片、视频或文件，切换 App 也能传")
+                                .font(.caption)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.subheadline)
+                    }.padding(14).background(Color.mintAccent, in: .rect(cornerRadius: 15))
+                }.foregroundStyle(Color.ink).padding(.horizontal, 16).padding(.top, 14)
+            }
             ZStack {
                 if failed {
                     ContentUnavailableView {
@@ -52,6 +68,7 @@ struct UploadView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.ink.ignoresSafeArea())
+        .sheet(isPresented: $showTransfers) { TransferPanel(link: link) }
         .alert(draft == "busy" ? "正在传输，确定离开？" : "放弃尚未发送的内容？", isPresented: $leaving) {
             Button("留在这里", role: .cancel) {}
             Button("离开", role: .destructive) { close() }
@@ -72,6 +89,11 @@ private struct UploadPage: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        // The native picker owns file uploads. Leave paste and text in the standalone page.
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+            document.getElementById('uploadInput')?.closest('label')?.setAttribute('hidden','');
+            document.documentElement.classList.add('native-transfers');
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         configuration.userContentController.add(context.coordinator, name: "uploadState")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator

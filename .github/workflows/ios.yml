@@ -91,6 +91,23 @@ jobs:
             sleep 1
           done
           grep -Fxq idle "$appdata/Documents/upload-ready"
+          xcrun simctl io "$device" screenshot upload.png
+          xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-native-upload
+          for i in {1..60}; do
+            if grep -q 'Native stream started' "$log"; then break; fi
+            sleep 1
+          done
+          grep -q 'Native stream started' "$log"
+          xcrun simctl launch "$device" com.apple.Preferences
+          sleep 9
+          grep -q 'Native first request interrupted' "$log"
+          xcrun simctl launch "$device" com.sxtgyrq.TiktokOfMyself
+          for i in {1..90}; do
+            if [[ -f "$appdata/Documents/native-upload-ready" ]]; then break; fi
+            sleep 1
+          done
+          grep -q 'Native resumed from 4194304 and saved' "$log"
+          grep -Fxq saved "$appdata/Documents/native-upload-ready"
           xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram
           for i in {1..20}; do
             if grep -q 'Served diagram snapshot' "$log"; then break; fi
@@ -143,6 +160,7 @@ jobs:
           name: iPhone-screenshot
           path: |
             pairing.png
+            upload.png
             diagram.png
             focused.png
             alerts.png

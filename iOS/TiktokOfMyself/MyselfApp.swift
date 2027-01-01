@@ -9,6 +9,13 @@ extension Color {
 
 // Keep the video feed in portrait. Only the chart opts in to landscape.
 final class OrientationDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        if identifier == BackgroundUploads.identifier {
+            BackgroundUploads.shared.completion = completionHandler
+        } else { completionHandler() }
+    }
+
     var orientations: UIInterfaceOrientationMask = .portrait
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
@@ -32,6 +39,8 @@ struct MyselfApp: App {
     @State private var feed: Feed?
     @State private var diagram: DiagramAPI?
     @State private var upload: UploadLink?
+    @ObservedObject private var transfers = BackgroundUploads.shared
+    @State private var showJobs = false
 
     var body: some Scene {
         WindowGroup {
@@ -46,10 +55,24 @@ struct MyselfApp: App {
                     PairingView(paired: { feed = Feed(api: $0) }, chart: { diagram = $0 }, transfer: { upload = $0 })
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if upload == nil && feed == nil && diagram == nil && !transfers.jobs.isEmpty {
+                    Button { showJobs = true } label: {
+                        Label(transfers.pendingCount > 0 ? "查看后台上传 · \(transfers.pendingCount)" : "查看传输记录",
+                              systemImage: "arrow.up.circle").font(.subheadline)
+                    }.padding(.bottom, 6)
+                }
+            }
+            .sheet(isPresented: $showJobs) { TransferPanel(link: nil) }
             .onChange(of: diagram != nil) { _, active in orientation.showDiagram(active) }
             #if targetEnvironment(simulator)
             .onAppear {
-                if ProcessInfo.processInfo.arguments.contains("--test-upload-page") {
+                if ProcessInfo.processInfo.arguments.contains("--test-native-upload") {
+                    upload = UploadLink.fixture
+                    let file = FileManager.default.temporaryDirectory.appendingPathComponent("test.mp4")
+                    try? Data(repeating: 83, count: 5 * 1024 * 1024).write(to: file)
+                    if let draft = try? TransferFile.stage(file) { transfers.submit([draft], to: .fixture) }
+                } else if ProcessInfo.processInfo.arguments.contains("--test-upload-page") {
                     upload = UploadLink.fixture
                 } else if ProcessInfo.processInfo.arguments.contains("--test-btc-diagram") {
                     diagram = DiagramAPI.simulatorFixture

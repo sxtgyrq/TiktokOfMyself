@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from math import sin
+import time
 from threading import Lock
 
 
@@ -126,6 +127,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global settings, toggle_mode
+        if self.path.startswith("/uploads/"):
+            if self.headers.get("X-Upload-Key") != "0" * 32:
+                return self.reply({}, 403)
+            if not self.path.endswith("/stream"):
+                return self.reply(dict(offset=4194304, saved=False, chunkSize=4194304))
+            offset = int(self.headers["X-Upload-Offset"])
+            length = int(self.headers["Content-Length"])
+            if offset == 0:
+                print("Native stream started", flush=True)
+                time.sleep(5)
+            if self.rfile.read(length) != b"S" * (5242880 - offset):
+                return self.reply({}, 400)
+            if offset == 0:
+                print("Native first request interrupted", flush=True)
+                return self.reply({}, 503)
+            if offset != 4194304 or length != 1048576:
+                return self.reply({}, 400)
+            print("Native resumed from 4194304 and saved", flush=True)
+            self.send_response(200)
+            self.send_header("X-Upload-Saved", "1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/prepare-toggle":
             with edit_lock:
                 settings = toggle_alerts(44)
