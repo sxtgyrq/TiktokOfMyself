@@ -119,16 +119,33 @@ struct PairingView: View {
     @State private var entering: Target?
     @State private var problem: String?
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        ZStack {
-            Color.ink.ignoresSafeArea()
-            RadialGradient(colors: [.mintAccent.opacity(0.17), .clear],
-                           center: .topTrailing, startRadius: 0, endRadius: 430).ignoresSafeArea()
-            GeometryReader { area in
-                ScrollView {
-                    content.frame(minHeight: area.size.height).disabled(preparing != nil)
-                }.scrollBounceBehavior(.basedOnSize)
+        GeometryReader { area in
+            ScrollView {
+                content(in: area.size).disabled(preparing != nil)
             }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background {
+            GeometryReader { canvas in
+                Image("HomeBackdrop")
+                    .resizable().scaledToFill()
+                    .frame(width: canvas.size.width, height: canvas.size.height)
+                    .clipped()
+                    .overlay {
+                        LinearGradient(stops: [
+                            .init(color: .black.opacity(0.38), location: 0),
+                            .init(color: .clear, location: 0.24),
+                            .init(color: .clear, location: 0.38),
+                            .init(color: .black.opacity(0.30), location: 0.55)
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    .accessibilityHidden(true)
+            }
+            .background(Color.ink)
+            .ignoresSafeArea()
         }
         #if targetEnvironment(simulator)
         .onAppear {
@@ -166,77 +183,101 @@ struct PairingView: View {
         }
     }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Image("Mark").resizable().frame(width: 44, height: 44).clipShape(.rect(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("独映").font(.title2.bold())
-                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                           let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
-                            Text("v\(version) (\(build))")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                .accessibilityLabel("版本 \(version)，构建号 \(build)")
-                        }
+    private func content(in size: CGSize) -> some View {
+        let compact = size.height < 680
+        let spacing: CGFloat = compact ? 12 : 16
+        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: spacing),
+                            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+
+        return VStack(alignment: .leading, spacing: spacing) {
+            brand
+            Spacer(minLength: min(180, size.height * 0.20))
+            if let problem {
+                Text(problem).font(.footnote).foregroundStyle(.orange)
+                    .padding(12).background(.black.opacity(0.72), in: .rect(cornerRadius: 14))
+            }
+            if let entering {
+                manualConnection(to: entering)
+            } else {
+                LazyVGrid(columns: columns, spacing: spacing) {
+                    Button { preparing = ScanRequest(target: .video) } label: {
+                        HomeTile(title: "我的视频", detail: "扫描电脑二维码",
+                                 symbol: "play.rectangle.fill", tint: .mintAccent)
                     }
-                    Text("TiktokOfMyself").foregroundStyle(.secondary).font(.subheadline)
-                }
-            }
-            Spacer()
-            Text("只刷自己的\n视频。").font(.system(size: 46, weight: .bold)).lineSpacing(2)
-            Text("让 iPhone 和电脑连接同一 Wi-Fi，\n扫描对应电脑程序中的二维码。")
-                .lineSpacing(6).foregroundStyle(.secondary)
-            Spacer()
-            if let problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
-            if let target = entering {
-                TextField(target.placeholder, text: $link)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .keyboardType(.URL).padding().background(.white.opacity(0.08), in: .rect(cornerRadius: 14))
-                    .onSubmit { connect(link, to: target) }
-            }
-            VStack(spacing: 12) {
-                Button {
-                    if let entering { connect(link, to: entering) } else { preparing = ScanRequest(target: .video) }
-                } label: {
-                    Label(entering == nil ? "扫描电脑二维码" : entering == .btc ? "连接 BTC/USDT" : entering == .upload ? "打开上传页" : "连接电脑",
-                          systemImage: entering == nil ? "qrcode.viewfinder" : "link")
-                        .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 17)
-                        .foregroundStyle(Color.ink).background(Color.mintAccent, in: .rect(cornerRadius: 16))
-                }
-                if entering == nil {
                     Button { preparing = ScanRequest(target: .upload) } label: {
-                        Label("扫码上传到电脑", systemImage: "arrow.up.doc")
-                            .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 16)
-                            .background(Color.mintAccent.opacity(0.09), in: .rect(cornerRadius: 16))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.mintAccent.opacity(0.7)))
+                        HomeTile(title: "文件上传", detail: "扫码上传到电脑",
+                                 symbol: "arrow.up.doc.fill", tint: Color(red: 0.38, green: 0.75, blue: 1))
                     }
                     Button { preparing = ScanRequest(target: .btc, checkPrevious: true) } label: {
-                        Label(preparing?.checkPrevious == true ? "正在检查上次地址…" : "扫描 BTC/USDT",
-                              systemImage: "qrcode.viewfinder")
-                            .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 16)
-                            .background(Color.mintAccent.opacity(0.09), in: .rect(cornerRadius: 16))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.mintAccent.opacity(0.7)))
+                        HomeTile(title: "实时行情", detail: "扫描 BTC/USDT",
+                                 symbol: "chart.line.uptrend.xyaxis", tint: Color(red: 1, green: 0.72, blue: 0.32),
+                                 checking: preparing?.checkPrevious == true)
                     }
-                }
-            }
-            HStack(spacing: 18) {
-                if entering == nil {
                     Menu {
                         Button("粘贴配对链接") { enter(.video) }
                         Button("粘贴上传链接") { enter(.upload) }
                         Button("粘贴图表地址") { enter(.btc) }
                     } label: {
-                        Label("手动连接", systemImage: "link")
-                            .frame(minHeight: 44)
+                        HomeTile(title: "手动连接", detail: "粘贴链接或地址",
+                                 symbol: "link", tint: Color(red: 0.74, green: 0.64, blue: 1))
                     }
-                } else {
-                    Button("返回扫码") { enter(nil) }
+                    .menuIndicator(.hidden)
                 }
-            }.frame(maxWidth: .infinity)
-            Text("仅在可信局域网使用，HTTP 传输未加密。")
-                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-        }.padding(28)
+                .buttonStyle(.plain)
+            }
+            VStack(spacing: 6) {
+                Label("请将 iPhone 和电脑连接到同一 Wi-Fi", systemImage: "wifi")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.88))
+                Text("仅在可信局域网使用，HTTP 传输未加密。")
+                    .font(.caption).foregroundStyle(.white.opacity(0.65))
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, compact ? 0 : 6)
+        }
+        .padding(.horizontal, compact ? 20 : 24)
+        .padding(.top, compact ? 12 : 20)
+        .padding(.bottom, compact ? 10 : 16)
+        .frame(maxWidth: 450, minHeight: size.height)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var brand: some View {
+        HStack(spacing: 10) {
+            Image("Mark").resizable().frame(width: 46, height: 46)
+                .clipShape(.rect(cornerRadius: 13)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("独映").font(.title2.bold())
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                       let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                        Text("v\(version) (\(build))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.75))
+                            .accessibilityLabel("版本 \(version)，构建号 \(build)")
+                    }
+                }
+                Text("TiktokOfMyself").font(.subheadline).foregroundStyle(.white.opacity(0.8))
+            }
+        }
+        .shadow(color: .black.opacity(0.75), radius: 6, y: 2)
+    }
+
+    private func manualConnection(to target: Target) -> some View {
+        VStack(spacing: 12) {
+            TextField(target.placeholder, text: $link)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .keyboardType(.URL).padding().background(.white.opacity(0.1), in: .rect(cornerRadius: 14))
+                .onSubmit { connect(link, to: target) }
+            Button { connect(link, to: target) } label: {
+                Label(target == .btc ? "连接 BTC/USDT" : target == .upload ? "打开上传页" : "连接电脑",
+                      systemImage: "link")
+                    .frame(maxWidth: .infinity).font(.headline).padding(.vertical, 17)
+                    .foregroundStyle(Color.ink).background(Color.mintAccent, in: .rect(cornerRadius: 16))
+            }
+            Button("返回扫码") { enter(nil) }.frame(minHeight: 44)
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: .rect(cornerRadius: 24))
     }
 
     private func enter(_ target: Target?) {
@@ -289,6 +330,54 @@ struct PairingView: View {
             return
         }
         scanning = target
+    }
+}
+
+private struct HomeTile: View {
+    let title: String
+    let detail: String
+    let symbol: String
+    let tint: Color
+    var checking = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let caption = checking ? "正在检查上次地址…" : detail
+        shape.fill(.ultraThinMaterial)
+            .overlay {
+                shape.fill(LinearGradient(colors: [tint.opacity(0.17), .clear, .black.opacity(0.16)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .overlay {
+                shape.strokeBorder(LinearGradient(colors: [tint.opacity(0.6), .white.opacity(0.12), tint.opacity(0.22)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                VStack(spacing: 6) {
+                    Group {
+                        if checking {
+                            ProgressView().tint(tint)
+                        } else {
+                            Image(systemName: symbol)
+                                .font(.system(size: 42, weight: .medium))
+                                .foregroundStyle(LinearGradient(colors: [.white, tint, tint.opacity(0.85)],
+                                                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                                .shadow(color: tint.opacity(0.28), radius: 12, y: 4)
+                        }
+                    }
+                    .frame(height: 50)
+                    .padding(.bottom, 6)
+                    Text(title).font(.title3.bold()).foregroundStyle(.white)
+                    Text(caption).font(.footnote).foregroundStyle(.white.opacity(0.76))
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(8)
+            }
+            .contentShape(shape)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title)，\(caption)")
     }
 }
 
