@@ -74,19 +74,26 @@ final class MarketIntroUITests: XCTestCase {
         return app
     }
 
-    func testToolbarLongPressAndPullDown() {
+    func testToolbarSwipeUpAndPullDown() {
         let app = launchToolbar()
         let elements = app.descendants(matching: .any)
         let trace = elements.matching(identifier: "traceFoldArea").firstMatch
         let compact = elements.matching(identifier: "toolbarPullArea").firstMatch
         XCTAssertTrue(trace.waitForExistence(timeout: 5))
 
-        // Stay to the left of replay, past the rule picker and its label.
+        // Only an upward swipe on the readout or its trailing gap should fold.
         let gap = trace.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
         gap.tap()
         XCTAssertTrue(trace.exists)
         XCTAssertFalse(compact.exists)
         gap.press(forDuration: 0.65)
+        XCTAssertTrue(trace.exists)
+        XCTAssertFalse(compact.exists)
+        gap.press(forDuration: 0.08, thenDragTo: gap.withOffset(CGVector(dx: 0, dy: -18)),
+                  withVelocity: .slow, thenHoldForDuration: 0.15)
+        XCTAssertTrue(trace.exists)
+        XCTAssertFalse(compact.exists)
+        gap.press(forDuration: 0.08, thenDragTo: gap.withOffset(CGVector(dx: 0, dy: -90)))
         XCTAssertTrue(compact.waitForExistence(timeout: 5))
         XCTAssertTrue(trace.waitForNonExistence(timeout: 5))
         capture("toolbar-collapsed")
@@ -107,26 +114,25 @@ final class MarketIntroUITests: XCTestCase {
         XCTAssertTrue(trace.waitForExistence(timeout: 5))
     }
 
-    func testToolbarRuleTapSelectsAndLongPressFolds() {
+    func testToolbarRuleMenuIsSeparateFromSwipeArea() {
         let app = launchToolbar()
-        let picker = app.buttons["选择追溯规则"]
-        let second = app.buttons.matching(NSPredicate(format: "label == %@", "预警规则 2")).firstMatch
+        let elements = app.descendants(matching: .any)
+        let trace = elements.matching(identifier: "traceFoldArea").firstMatch
+        let picker = elements.matching(identifier: "选择追溯规则").firstMatch
+        let second = elements.matching(NSPredicate(format: "label == %@", "预警规则 2")).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(trace.waitForExistence(timeout: 5))
+        XCTAssertLessThan(picker.frame.midX, trace.frame.minX)
         picker.tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         second.tap()
         XCTAssertTrue(second.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        XCTAssertEqual(picker.value as? String, "预警规则 2")
-
-        picker.press(forDuration: 0.65)
-        let expand = app.buttons["展开"]
-        XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["预警规则 3"].exists)
-        expand.tap()
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        XCTAssertEqual(picker.value as? String, "预警规则 2")
-        XCTAssertFalse(app.buttons["预警规则 3"].exists)
+        XCTAssertTrue(trace.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["重播"].exists)
+        let readout = trace.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+        readout.press(forDuration: 0.08, thenDragTo: readout.withOffset(CGVector(dx: 0, dy: -90)))
+        XCTAssertTrue(app.buttons["展开"].waitForExistence(timeout: 5))
+        XCTAssertTrue(trace.waitForNonExistence(timeout: 5))
     }
 
     private func launchSplitCharts() -> XCUIApplication {

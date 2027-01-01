@@ -10,8 +10,6 @@ struct DiagramTraceBar: View {
     @Binding var visible: Bool
     let choose: (DiagramAlertRule) -> Void
     let play, focus, collapse: () -> Void
-    @State private var choosingRule = false
-    @GestureState private var holding = false
 
     private var summary: String {
         let hits = result.traces.filter { $0.status == "cross" }.count
@@ -24,21 +22,30 @@ struct DiagramTraceBar: View {
 
     var body: some View {
         HStack(spacing: wide ? 8 : 5) {
+            if rules.count > 1 {
+                Menu {
+                    ForEach(rules) { rule in
+                        Button { choose(rule) } label: {
+                            if current.id == rule.id { Label(rule.name, systemImage: "checkmark") }
+                            else { Text(rule.name) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(current.name).truncationMode(.tail)
+                        Image(systemName: "chevron.down").font(.system(size: 9))
+                    }.frame(maxWidth: wide ? 125 : 78).frame(height: 30)
+                }.accessibilityLabel("选择追溯规则")
+            }
             HStack(spacing: wide ? 8 : 5) {
-                if rules.count > 1 {
-                    rulePicker
-                } else if wide { Text(current.name).foregroundStyle(DiagramStyle.muted) }
+                if rules.count == 1 && wide { Text(current.name).foregroundStyle(DiagramStyle.muted) }
                 Text(current.isBreakout ? current.indicator + " ≥ " + String(current.threshold) :
                      "追溯 \(current.minutes) 分钟")
                 if wide || rules.count == 1 { Text(summary).foregroundStyle(amber) }
                 Spacer(minLength: 0)
             }
             .frame(minHeight: 30)
-            .background(holding ? DiagramStyle.selected.opacity(0.55) : .clear, in: .rect(cornerRadius: 6))
-            .contentShape(Rectangle())
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
-                .updating($holding) { active, state, _ in state = active }
-                .onEnded { _ in collapse() })
+            .modifier(DiagramToolbarSwipe(expanding: false, perform: collapse))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("traceFoldArea")
             .accessibilityAction(named: "收起工具栏", collapse)
@@ -54,24 +61,6 @@ struct DiagramTraceBar: View {
         .background(Color(red: 0.064, green: 0.105, blue: 0.164))
     }
 
-    // A native Menu also reacts to holds. Use a tap-only button so that a
-    // long press on the rule name belongs to the same gesture as the strip.
-    private var rulePicker: some View {
-        Button { choosingRule = true } label: {
-            HStack(spacing: 3) {
-                Text(current.name).truncationMode(.tail)
-                Image(systemName: "chevron.down").font(.system(size: 9))
-            }.frame(maxWidth: wide ? 125 : 78).frame(height: 30).contentShape(Rectangle())
-        }
-        .accessibilityLabel("选择追溯规则")
-        .accessibilityValue(Text(current.name))
-        .confirmationDialog("选择追溯规则", isPresented: $choosingRule, titleVisibility: .visible) {
-            ForEach(rules) { rule in
-                Button(rule.id == current.id ? "✓ " + rule.name : rule.name) { choose(rule) }
-            }
-            Button("取消", role: .cancel) {}
-        }
-    }
 }
 
 private extension View {

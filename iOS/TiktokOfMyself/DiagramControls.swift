@@ -1,5 +1,30 @@
 import SwiftUI
 
+// Attach only to the non-interactive part of each strip. The chart keeps
+// its own vertical scroll gesture, even when scrolled all the way up.
+struct DiagramToolbarSwipe: ViewModifier {
+    let expanding: Bool
+    let perform: () -> Void
+    @GestureState private var pull: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func distance(_ delta: CGSize) -> CGFloat {
+        let vertical = expanding ? delta.height : -delta.height
+        return vertical > 1.5 * abs(delta.width) ? vertical : 0
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: reduceMotion ? 0 : (expanding ? 1 : -1) * min(pull / 5, 7))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                .updating($pull) { value, state, _ in state = distance(value.translation) }
+                .onEnded { value in
+                    if distance(value.translation) >= 38 { perform() }
+                })
+    }
+}
+
 struct DiagramControls: View {
     @Binding var timeline: DiagramTimeline
     @Binding var filters: DiagramFilters
@@ -15,8 +40,6 @@ struct DiagramControls: View {
     let showAlerts: () -> Void
     @State private var editingHours = false
     @State private var custom = ""
-    @GestureState private var pull: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var activeHours: Int { requested ?? timeline.hours }
     private var disabled: Bool { timeline.locked || timeline.latest == nil || requested != nil }
     private var buttonHeight: CGFloat { wide ? 29 : 35 }
@@ -33,9 +56,7 @@ struct DiagramControls: View {
                         dates
                     }
                     .frame(minHeight: 32)
-                    .offset(y: reduceMotion ? 0 : min(pull / 5, 7))
-                    .contentShape(Rectangle())
-                    .gesture(pullToExpand)
+                    .modifier(DiagramToolbarSwipe(expanding: true) { folded = false })
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("toolbarPullArea")
                     .accessibilityAction(named: "展开工具栏") { folded = false }
@@ -118,22 +139,6 @@ struct DiagramControls: View {
             .font(.system(size: folded || wide ? 10 : 11)).monospacedDigit().foregroundStyle(DiagramStyle.muted)
     }
 
-    // Start only on the compact time strip. A downwards chart drag still
-    // scrolls the rows, even when the first row is already at the top.
-    private var pullToExpand: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($pull) { value, state, _ in
-                let delta = value.translation
-                state = delta.height > 1.5 * abs(delta.width) ? delta.height : 0
-            }
-            .onEnded { value in
-                let delta = value.translation
-                if delta.height >= 38 && delta.height > 1.5 * abs(delta.width) {
-                    folded = false
-                }
-            }
-    }
-
     private var fold: some View {
         Button { folded.toggle() } label: {
             HStack(spacing: 3) {
@@ -142,7 +147,7 @@ struct DiagramControls: View {
             }.padding(.horizontal, 6).frame(height: 29)
                 .foregroundStyle(DiagramStyle.blue).diagramBorder()
         }.fixedSize().accessibilityLabel(folded ? "展开" : "收起")
-            .accessibilityHint(folded ? "也可以从顶部时间栏向下滑动" : "也可以长按重播左侧的追溯栏")
+            .accessibilityHint(folded ? "也可以从顶部时间栏向下滑动" : "也可以从重播左侧的空白区向上滑动")
     }
 
     private var range: some View {
