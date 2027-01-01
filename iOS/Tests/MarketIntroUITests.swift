@@ -13,10 +13,14 @@ final class MarketIntroUITests: XCTestCase {
     }
 
     private func checkChart(_ app: XCUIApplication, outcome: String) {
+        // The chart is preloading underneath the animation. Its presence alone
+        // cannot tell us whether playback has actually finished.
+        let intro = app.buttons["marketIntro"]
+        XCTAssertTrue(intro.waitForNonExistence(timeout: outcome == "skipped" ? 4 : 12),
+                      "The cover should be dismissed before checking the exit reason")
         let chart = app.descendants(matching: .any).matching(identifier: "marketChart").firstMatch
         XCTAssertTrue(chart.waitForExistence(timeout: 8), "The loaded chart should appear")
         XCTAssertEqual(chart.value as? String, outcome)
-        XCTAssertFalse(app.buttons["marketIntro"].exists)
     }
 
     private func capture(_ name: String) {

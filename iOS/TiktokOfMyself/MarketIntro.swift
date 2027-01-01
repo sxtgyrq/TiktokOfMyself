@@ -20,7 +20,7 @@ struct MarketEntry: View {
             DiagramView(api: api, close: close)
                 #if targetEnvironment(simulator)
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("marketChart")
+                .accessibilityIdentifier(outcome == nil ? "loadingChart" : "marketChart")
                 .accessibilityValue(outcome == .completed ? "completed" + shownCues : outcome?.rawValue ?? "")
                 #endif
                 .allowsHitTesting(outcome != nil)
