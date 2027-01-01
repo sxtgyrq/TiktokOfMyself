@@ -120,15 +120,20 @@ final class MarketIntroUITests: XCTestCase {
         let trace = elements.matching(identifier: "traceFoldArea").firstMatch
         let picker = elements.matching(identifier: "选择追溯规则").firstMatch
         let second = elements.matching(NSPredicate(format: "label == %@", "预警规则 2")).firstMatch
+        let third = elements.matching(NSPredicate(format: "label == %@", "预警规则 3")).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertTrue(trace.waitForExistence(timeout: 5))
         XCTAssertLessThan(picker.frame.midX, trace.frame.minX)
         picker.tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(third.exists)
         second.tap()
-        XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+        // The selected name is still shown in the toolbar. Only an unselected
+        // menu option should disappear when the native menu closes.
+        XCTAssertTrue(third.waitForNonExistence(timeout: 5))
         XCTAssertTrue(trace.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["重播"].exists)
+        capture("toolbar-rule-selected")
         let readout = trace.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
         readout.press(forDuration: 0.08, thenDragTo: readout.withOffset(CGVector(dx: 0, dy: -90)))
         XCTAssertTrue(app.buttons["展开"].waitForExistence(timeout: 5))
