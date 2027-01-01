@@ -216,6 +216,20 @@ struct DiagramView: View {
         if old == nil, let current = active {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--test-btc-focused") { focusRule(current) }
+            if args.contains("--test-btc-area"), api.base == DiagramAPI.simulatorFixture.base {
+                restoreView()
+                if timeline.locked { timeline.toggleLock() }
+                timeline.cursor = nil
+                timeline.scale(to: 4)
+                timeline.seek(to: 1)
+                filters.selected = [1]
+                filters.split = true
+                filters.long = true
+                filters.short = true
+                filters.expanded = false
+                topPeriod = nil
+                showTrace = false
+            }
             if args.contains("--test-btc-toggle"), api.base == DiagramAPI.simulatorFixture.base,
                next.revision == 44 {
                 focusRule(current)
@@ -360,7 +374,8 @@ struct DiagramView: View {
                      focus: { filters.focus($0) }, pan: { timeline.pan(by: $0) }, zoom: timeline.zoom,
                      cursor: $timeline.cursor, topPeriod: $topPeriod, legendPeriod: $filters.legendPeriod,
                      traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
-                         offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor))
+                         offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor),
+                     integralBounds: timeline.start...timeline.end)
             .id(focusGeneration)
     }
 

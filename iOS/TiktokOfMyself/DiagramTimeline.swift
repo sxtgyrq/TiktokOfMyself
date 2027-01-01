@@ -149,3 +149,55 @@ struct DiagramTimeline {
         move(to: start.addingTimeInterval(span + (duration - span) * min(1, max(0, fraction))))
     }
 }
+
+/// Area under each plotted line in score-minutes, with the actual minutes covered.
+struct DiagramIntegral: Equatable {
+    let l5, s5, covered: Double
+
+    static func measure(_ points: [DiagramPoint], minutes: Int, from: Date, to: Date) -> Self {
+        guard minutes > 0, from < to else { return Self(l5: 0, s5: 0, covered: 0) }
+        let step = Double(minutes) * 60
+        var l5 = 0.0, s5 = 0.0, covered = 0.0
+        for (a, b) in zip(points, points.dropFirst()) {
+            if a.end >= to { break }
+            guard b.end > from, b.end.timeIntervalSince(a.end) == step else { continue }
+            let left = max(from, a.end)
+            let right = min(to, b.end)
+            guard right > left else { continue }
+            let duration = right.timeIntervalSince(left) / 60
+            // The midpoint value is the exact average over a clipped straight segment.
+            let f = (left.timeIntervalSince(a.end) + right.timeIntervalSince(a.end)) / (2 * step)
+            l5 += duration * (a.l5 + f * (b.l5 - a.l5))
+            s5 += duration * (a.s5 + f * (b.s5 - a.s5))
+            covered += duration
+        }
+        return Self(l5: l5, s5: s5, covered: covered)
+    }
+}
+
+/// Fixed endpoints stay at their original timestamps as the live window advances.
+struct DiagramIntegralSelection: Equatable {
+    private var fixed: ClosedRange<Date>?
+    var isFixed: Bool { fixed != nil }
+
+    init() {}
+
+    func range(in visible: ClosedRange<Date>) -> ClosedRange<Date> { fixed ?? visible }
+    mutating func follow() { fixed = nil }
+
+    mutating func set(_ bounds: ClosedRange<Date>) {
+        guard bounds.upperBound.timeIntervalSince(bounds.lowerBound) >= 60 else { return }
+        fixed = bounds
+    }
+
+    mutating func move(start: Bool, to date: Date, in visible: ClosedRange<Date>) {
+        // Only the dragged handle moves. Its partner can be outside a zoomed viewport.
+        let current = range(in: visible)
+        let low = start ? visible.lowerBound : max(visible.lowerBound, current.lowerBound.addingTimeInterval(60))
+        let high = start ? min(visible.upperBound, current.upperBound.addingTimeInterval(-60)) : visible.upperBound
+        guard low <= high else { return }
+        let minute = Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded() * 60)
+        let target = min(high, max(low, minute))
+        fixed = start ? (target...current.upperBound) : (current.lowerBound...target)
+    }
+}

@@ -21,12 +21,19 @@ struct DiagramPlots: View {
     let traces: [Int: DiagramAlertTrace]
     let replay: Int
     let footer: DiagramFooter
+    var integralBounds: ClosedRange<Date>? = nil
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var preview: Date?
     @State private var appearedRows: Set<Int> = []
+    @State private var selection = DiagramIntegralSelection()
+    @State private var picking = false
+    @State private var firstPick: Date?
+    @State private var editingRange = false
 
     private var inspect: Date? { cursor ?? (locked ? nil : preview) }
+    private var measuring: Bool { integralBounds != nil && periods.count == 1 }
+    private var interval: ClosedRange<Date> { selection.range(in: start...end) }
 
     var body: some View {
         GeometryReader { geo in
@@ -34,11 +41,22 @@ struct DiagramPlots: View {
             let scale = PlotScale(start: start, end: end, width: geo.size.width, wide: wide, split: split)
             let hasAxis = !periods.isEmpty || locked
             let axisHeight: CGFloat = wide ? 34 : 40
-            let room = max(0, geo.size.height - (hasAxis ? axisHeight : 0))
+            let singleRow = wide && geo.size.width >= 620
+            let barHeight: CGFloat = measuring ? (singleRow ? 42 : 78) : 0
+            let room = max(0, geo.size.height - (hasAxis ? axisHeight : 0) - barHeight)
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
+                            if measuring, let minutes = periods.first, let integralBounds {
+                                integralBar(minutes, singleRow: singleRow)
+                                    .frame(height: barHeight)
+                                    .background(plotColor(0x101b2a))
+                                    .overlay(alignment: .bottom) { plotDivider }
+                                    .sheet(isPresented: $editingRange) {
+                                        IntegralEditor(range: interval, bounds: integralBounds) { selection.set($0) }
+                                    }
+                            }
                             if periods.isEmpty {
                                 Text("请选择要显示的周期").foregroundStyle(DiagramStyle.muted)
                                     .frame(maxWidth: .infinity, minHeight: max(120, room * 0.7))
@@ -50,7 +68,8 @@ struct DiagramPlots: View {
                             footer
                         }
                     }
-                    .scrollPosition(id: split ? $topPeriod : (wide ? .constant(nil) : $legendPeriod), anchor: .top)
+                    // Restoring a row anchor would scroll the single-period controls out of view.
+                    .scrollPosition(id: measuring ? .constant(nil) : (split ? $topPeriod : (wide ? .constant(nil) : $legendPeriod)), anchor: .top)
                     .id(split ? periods : periods.map { -$0 })
                     .onChange(of: replay) { _, _ in
                         // Only an explicit replay may scroll to an off-screen rule.
@@ -67,6 +86,77 @@ struct DiagramPlots: View {
             if !locked, let cursor, cursor < start || cursor > end { self.cursor = nil }
         }
         .onChange(of: locked) { _, _ in preview = nil }
+        .onChange(of: periods) { _, _ in cancelPick() }
+        .onChange(of: integralBounds.map { $0.upperBound.timeIntervalSince($0.lowerBound) }) { _, _ in
+            selection.follow()
+            cancelPick()
+        }
+        #if targetEnvironment(simulator)
+        .task(id: periods) {
+            guard measuring, periods == [1], ProcessInfo.processInfo.arguments.contains("--test-btc-area") else { return }
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            let span = end.timeIntervalSince(start)
+            selection.move(start: true, to: start.addingTimeInterval(span * 0.25), in: start...end)
+            selection.move(start: false, to: start.addingTimeInterval(span * 0.75), in: start...end)
+            let value = DiagramIntegral.measure(series[1] ?? [], minutes: 1, from: interval.lowerBound, to: interval.upperBound)
+            guard selection.isFixed, interval.lowerBound > start, interval.upperBound < end,
+                  value.covered > 0, value.l5.isFinite, value.s5.isFinite else { return }
+            try? Data().write(to: URL.documentsDirectory.appending(path: "area-ready"))
+        }
+        #endif
+    }
+
+    private func cancelPick() {
+        picking = false
+        firstPick = nil
+    }
+
+    private func pick(_ minute: Date) {
+        // PlotScale already rounds and clips to the visible edges, including partial minutes.
+        guard let firstPick else { self.firstPick = minute; return }
+        guard abs(firstPick.timeIntervalSince(minute)) >= 60 else { return }
+        selection.set(min(firstPick, minute)...max(firstPick, minute))
+        cancelPick()
+    }
+
+    private func integralBar(_ minutes: Int, singleRow: Bool) -> some View {
+        let range = interval
+        let value = DiagramIntegral.measure(series[minutes] ?? [], minutes: minutes,
+                                            from: range.lowerBound, to: range.upperBound)
+        let dates = plotStamp(range.lowerBound) + " – " + plotStamp(range.upperBound)
+        let prompt = firstPick.map { plotStamp($0) + " · 选终点" } ?? "点图选择起点"
+        let controls = HStack(spacing: 5) {
+            Button {
+                cancelPick()
+                editingRange = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(picking ? prompt : dates).monospacedDigit()
+                    Image(systemName: "pencil")
+                }.frame(maxWidth: .infinity)
+            }
+            .accessibilityLabel("设置积分区间，北京时间 " + dates)
+            Button(picking ? "取消选取" : "图上选取") {
+                firstPick = nil
+                picking.toggle()
+            }.background(picking ? DiagramStyle.selected : .clear, in: .rect(cornerRadius: 6))
+            Button("跟随视图") {
+                cancelPick()
+                selection.follow()
+            }.background(!selection.isFixed && !picking ? DiagramStyle.selected : .clear, in: .rect(cornerRadius: 6))
+        }
+        .buttonStyle(IntegralButtonStyle())
+        .frame(width: singleRow ? 320 : nil)
+        let stats = IntegralNumbers(l5: value.l5, s5: value.s5, covered: value.covered,
+                                    duration: range.upperBound.timeIntervalSince(range.lowerBound) / 60)
+        return Group {
+            if singleRow {
+                HStack(spacing: 12) { controls; stats }
+            } else {
+                VStack(spacing: 5) { controls; stats }
+            }
+        }
+        .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 7)
     }
 
     private func splitCharts(_ scale: PlotScale, room: CGFloat) -> some View {
@@ -204,6 +294,9 @@ struct DiagramPlots: View {
         }
         return Canvas { context, size in
             let chart = PlotDrawing(scale: scale, height: size.height, marker: marker)
+            if measuring {
+                chart.paintInterval(&context, range: interval, fixed: selection.isFixed, firstPick: firstPick)
+            }
             chart.paint(&context, series: series, lines: lines, showL5: showL5, showS5: showS5)
         }
         .overlay {
@@ -214,11 +307,13 @@ struct DiagramPlots: View {
             }
         }
         .overlay {
-            if !locked {
+            if !locked || (measuring && picking) {
                 PlotGestures(tap: { x in
                     let time = scale.minute(at: x)
+                    if measuring && picking { pick(time); return }
                     cursor = time == cursor ? nil : time
                 }, drag: { x, delta in
+                    guard !measuring || !picking else { return }
                     if zoom > 1 {
                         cursor = nil
                         pan(-Double(delta / scale.length) * scale.duration)
@@ -226,6 +321,11 @@ struct DiagramPlots: View {
                         preview = scale.minute(at: x)
                     }
                 }, finish: { preview = nil })
+            }
+        }
+        .overlay {
+            if measuring && !picking {
+                IntegralHandles(scale: scale, selection: $selection)
             }
         }
     }
@@ -263,6 +363,155 @@ private func plotColor(_ rgb: Int) -> Color {
 private func plotStamp(_ time: Date, stacked: Bool = false) -> String {
     let stamp = DiagramStyle.date.string(from: time)
     return stacked ? stamp.replacingOccurrences(of: " ", with: "\n") : stamp
+}
+
+private struct IntegralButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 11, weight: .medium))
+            .foregroundStyle(DiagramStyle.blue)
+            .padding(.horizontal, 5).frame(height: 33).contentShape(Rectangle())
+            .overlay { RoundedRectangle(cornerRadius: 6).stroke(plotColor(0x36516f)) }
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+private struct IntegralNumbers: View {
+    let l5, s5, covered, duration: Double
+
+    private func minutes(_ value: Double) -> String {
+        String(format: "%.2f", value).replacingOccurrences(of: "\\.?0+$", with: "", options: .regularExpression)
+    }
+
+    private func metric(_ title: String, _ value: Double, _ color: Color, signed: Bool = false) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            Text(title).foregroundStyle(signed ? DiagramStyle.muted : color)
+            Text(covered > 0 ? String(format: signed && value > 0 ? "%+.4f" : "%.4f", value) : "—")
+                .monospacedDigit().fontWeight(.semibold).foregroundStyle(color)
+        }.frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    var body: some View {
+        let partial = duration - covered > 0.000001
+        let total = partial ? "/" + minutes(duration) : ""
+        let diff = ((l5 - s5) * 10000).rounded() / 10000
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("区间积分").fontWeight(.semibold)
+                Text(covered > 0 ? "有效 " + minutes(covered) + total + " 分" : "无连续数据")
+                    .font(.system(size: 10)).foregroundStyle(partial ? plotColor(0xffce8b) : DiagramStyle.muted)
+            }
+            metric("∫ L5", l5, DiagramStyle.long)
+            metric("∫ S5", s5, DiagramStyle.short)
+            metric("L5 − S5", diff == 0 ? 0 : diff,
+                   diff > 0 ? DiagramStyle.long : (diff < 0 ? DiagramStyle.short : DiagramStyle.text), signed: true)
+        }.font(.system(size: 12))
+    }
+}
+
+private struct IntegralEditor: View {
+    let bounds: ClosedRange<Date>
+    let apply: (ClosedRange<Date>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var from: Date
+    @State private var to: Date
+
+    init(range: ClosedRange<Date>, bounds: ClosedRange<Date>, apply: @escaping (ClosedRange<Date>) -> Void) {
+        self.bounds = bounds
+        self.apply = apply
+        func clamp(_ date: Date) -> Date {
+            let minute = Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 60).rounded() * 60)
+            return min(bounds.upperBound, max(bounds.lowerBound, minute))
+        }
+        _from = State(initialValue: clamp(range.lowerBound))
+        _to = State(initialValue: clamp(range.upperBound))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("北京时间 · UTC+8") {
+                    DatePicker("起点", selection: $from, in: bounds)
+                    DatePicker("终点", selection: $to, in: bounds)
+                    if from >= to { Text("终点须晚于起点").foregroundStyle(DiagramStyle.short) }
+                }
+                Text("仅累计相邻完结点之间的积分，跳过缺失时段。").font(.footnote)
+            }
+            .datePickerStyle(.compact)
+            .navigationTitle("积分区间").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定") { apply(from...to); dismiss() }
+                        .disabled(from >= to || !bounds.contains(from) || !bounds.contains(to))
+                }
+            }
+        }
+        .environment(\.timeZone, TimeZone(secondsFromGMT: 8 * 3600)!)
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private extension PlotDrawing {
+    func paintInterval(_ context: inout GraphicsContext, range: ClosedRange<Date>, fixed: Bool, firstPick: Date?) {
+        let left = max(scale.left, scale.x(range.lowerBound))
+        let right = min(scale.right, scale.x(range.upperBound))
+        if fixed, right > left {
+            let rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+            context.fill(Path(rect), with: .color(DiagramStyle.blue.opacity(0.12)))
+        }
+        for date in [range.lowerBound, range.upperBound] where (scale.start...scale.end).contains(date) {
+            let x = scale.x(date)
+            context.plotRule(x, top, x, bottom, 0x86bde9, dash: [4, 3])
+        }
+        if let firstPick, (scale.start...scale.end).contains(firstPick) {
+            let x = scale.x(firstPick)
+            context.plotRule(x, top, x, bottom, 0xffce8b)
+        }
+    }
+}
+
+private struct IntegralHandles: View {
+    let scale: PlotScale
+    @Binding var selection: DiagramIntegralSelection
+    @GestureState private var origin: CGFloat?
+
+    var body: some View {
+        let visible = scale.start...scale.end
+        let range = selection.range(in: visible)
+        GeometryReader { geo in
+            if visible.contains(range.lowerBound) {
+                handle(true, date: range.lowerBound, height: geo.size.height)
+            }
+            if visible.contains(range.upperBound) {
+                handle(false, date: range.upperBound, height: geo.size.height)
+            }
+        }
+    }
+
+    private func handle(_ start: Bool, date: Date, height: CGFloat) -> some View {
+        let x = scale.x(date)
+        // Separate the hit targets vertically even when both endpoints project to one pixel.
+        let y = start ? height - 24 : 24
+        return Text(start ? "起" : "止")
+            .font(.system(size: 12, weight: .bold)).foregroundStyle(DiagramStyle.background)
+            .frame(width: 20, height: 22)
+            .background(DiagramStyle.blue, in: .rect(cornerRadius: 5))
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($origin) { _, value, _ in if value == nil { value = x } }
+                .onChanged { gesture in
+                    let point = scale.minute(at: (origin ?? x) + gesture.translation.width)
+                    selection.move(start: start, to: point, in: scale.start...scale.end)
+                })
+            .accessibilityLabel(start ? "积分起点" : "积分终点")
+            .accessibilityValue(plotStamp(date))
+            .accessibilityAdjustableAction { direction in
+                let point = date.addingTimeInterval(direction == .increment ? 60 : -60)
+                selection.move(start: start, to: point, in: scale.start...scale.end)
+            }
+            .position(x: x, y: y)
+    }
 }
 
 private struct PlotStyle {

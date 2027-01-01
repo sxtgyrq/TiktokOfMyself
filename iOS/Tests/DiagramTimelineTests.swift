@@ -12,7 +12,63 @@ struct DiagramTimelineTests {
         displayPreferences()
         restoredViewport()
         restoredLock()
+        integralMeasurement()
+        integralSelection()
         print("Diagram navigation, zoom anchors, locked backfill, window changes and preference recovery passed")
+        print("Diagram integral clipping, gaps and endpoint dragging passed")
+    }
+
+    private static func integralMeasurement() {
+        let points = [
+            DiagramPoint(end: at(0), l5: 0.2, s5: 0.8),
+            DiagramPoint(end: at(2), l5: 0.6, s5: 0.4),
+            DiagramPoint(end: at(4), l5: 0.4, s5: 0.6),
+            DiagramPoint(end: at(8), l5: 0.9, s5: 0.1)
+        ]
+        func check(_ area: DiagramIntegral, _ l5: Double, _ s5: Double, _ covered: Double) {
+            precondition(abs(area.l5 - l5) < 1e-10 && abs(area.s5 - s5) < 1e-10)
+            precondition(abs(area.covered - covered) < 1e-10)
+        }
+        check(.measure(points, minutes: 2, from: at(0), to: at(8)), 1.8, 2.2, 4)
+        check(.measure(points, minutes: 2, from: at(1), to: at(3)), 1.05, 0.95, 2)
+        check(.measure(points, minutes: 2, from: at(4), to: at(8)), 0, 0, 0)
+        check(.measure(points, minutes: 2, from: at(2), to: at(1)), 0, 0, 0)
+        check(.measure([], minutes: 2, from: at(0), to: at(8)), 0, 0, 0)
+        check(.measure([points[0]], minutes: 2, from: at(0), to: at(8)), 0, 0, 0)
+        // A valid segment after the gap still contributes. The two scores are independent.
+        let resumed = points + [DiagramPoint(end: at(10), l5: 0.7, s5: 0.5)]
+        check(.measure(resumed, minutes: 2, from: at(-2), to: at(12)), 3.4, 2.8, 6)
+        let half = at(8).addingTimeInterval(30)
+        check(.measure(resumed, minutes: 2, from: half, to: at(9)), 0.4125, 0.125, 0.5)
+    }
+
+    private static func integralSelection() {
+        var selection = DiagramIntegralSelection()
+        let visible = at(0)...at(10)
+        let later = at(20)...at(30)
+        precondition(!selection.isFixed && selection.range(in: visible) == visible)
+        selection.move(start: true, to: at(2).addingTimeInterval(31), in: visible)
+        precondition(selection.isFixed && selection.range(in: visible) == (at(3)...at(10)))
+        selection.move(start: false, to: at(8).addingTimeInterval(29), in: visible)
+        precondition(selection.range(in: later) == (at(3)...at(8)))
+        selection.move(start: true, to: at(12), in: visible)
+        precondition(selection.range(in: visible) == (at(7)...at(8)))
+        selection.set(at(3)...at(8))
+        selection.move(start: false, to: at(0), in: visible)
+        precondition(selection.range(in: visible) == (at(3)...at(4)))
+        selection.move(start: true, to: at(-1), in: visible)
+        selection.move(start: false, to: at(15), in: visible)
+        precondition(selection.range(in: visible) == visible)
+        selection.follow()
+        precondition(!selection.isFixed && selection.range(in: later) == later)
+        let zoomed = at(0).addingTimeInterval(5)...at(10).addingTimeInterval(-5)
+        selection.move(start: false, to: at(10), in: zoomed)
+        precondition(selection.range(in: zoomed) == zoomed)
+        selection.set(at(-5)...at(6))
+        selection.move(start: false, to: at(8), in: visible)
+        precondition(selection.range(in: visible) == (at(-5)...at(8)))
+        selection.move(start: true, to: at(25), in: later)
+        precondition(selection.range(in: later) == (at(-5)...at(8)))
     }
 
     private static func displayPreferences() {
