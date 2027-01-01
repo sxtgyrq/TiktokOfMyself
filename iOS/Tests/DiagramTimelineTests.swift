@@ -6,6 +6,7 @@ struct DiagramTimelineTests {
     static func main() {
         navigation()
         zoomAnchors()
+        pinchAnchors()
         frozenBackfill()
         changedServerWindow()
         traceFocus()
@@ -334,6 +335,30 @@ struct DiagramTimelineTests {
         precondition(axis.zoom == 24 && axis.span == 3600)
         axis.scale(to: 0)
         precondition(axis.zoom == 1 && axis.following && axis.visibleStart == axis.start)
+    }
+
+    private static func pinchAnchors() {
+        var axis = DiagramTimeline()
+        axis.update(snapshot(0))
+        let anchor = at(-1080)
+        axis.scale(to: 1.5, anchor: anchor, fraction: 0.25)
+        precondition(axis.zoom == 1.5 && axis.visibleStart == at(-1320) && axis.visibleEnd == at(-360))
+        axis.cursor = anchor
+        axis.scale(to: 4, anchor: anchor, fraction: 0.5)
+        precondition(axis.visibleStart == at(-1260) && axis.visibleEnd == at(-900))
+        precondition(axis.cursor == anchor)
+        let pinned = axis.viewport
+        axis.toggleLock()
+        axis.scale(to: 6, anchor: at(-1200), fraction: 0.1)
+        precondition(axis.viewport == pinned)
+        axis.toggleLock()
+        axis.scale(to: 32, anchor: axis.start, fraction: 0.5)
+        precondition(axis.zoom == 24 && axis.visibleStart == axis.start)
+        axis.scale(to: 3, anchor: axis.end, fraction: 0.5)
+        precondition(axis.visibleEnd == axis.end && axis.following)
+        axis.scale(to: 0.75, anchor: anchor, fraction: 0.25)
+        precondition(axis.zoom == 1 && axis.visibleStart == axis.start && axis.following)
+        print("Horizontal pinch anchor, fractional zoom, lock and time boundaries passed")
     }
 
     private static func zoomAnchors() {

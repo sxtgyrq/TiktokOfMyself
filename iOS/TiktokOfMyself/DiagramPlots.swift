@@ -23,10 +23,19 @@ struct DiagramPlots: View {
     let footer: DiagramFooter
     var integralBounds: ClosedRange<Date>? = nil
     var breakout: DiagramAlertRule? = nil
+    var pinch: ((Double, Date, Double) -> Void)? = nil
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var pinching = false
+    @State private var pinchStart: (zoom: Double, time: Date, fraction: Double)?
+    @State private var ignoreTouchUntil = Date.distantPast
     @State private var preview: Date?
     @State private var appearedRows: Set<Int> = []
+    @State private var previousRows: [Int] = []
+    @State private var fading: Set<Int> = []
+    @State private var retainedHeight: CGFloat = 0
+    @State private var scroll = PlotScrollMetrics()
     @State private var selection = DiagramIntegralSelection()
     @State private var picking = false
     @State private var firstPick: Date?
@@ -35,6 +44,8 @@ struct DiagramPlots: View {
     private var inspect: Date? { cursor ?? (locked ? nil : preview) }
     private var measuring: Bool { integralBounds != nil && periods.count == 1 }
     private var interval: ClosedRange<Date> { selection.range(in: start...end) }
+    private var canPinch: Bool { pinch != nil && !locked && !picking && !periods.isEmpty }
+    private var acceptsTouch: Bool { !pinching && pinchStart == nil && Date.now >= ignoreTouchUntil }
 
     var body: some View {
         GeometryReader { geo in
@@ -44,7 +55,10 @@ struct DiagramPlots: View {
             let axisHeight: CGFloat = wide ? 34 : 40
             let singleRow = wide && geo.size.width >= 620
             let barHeight: CGFloat = measuring ? (singleRow ? 42 : 78) : 0
-            let room = max(0, geo.size.height - (hasAxis ? axisHeight : 0) - barHeight)
+            let viewport = max(0, geo.size.height - (hasAxis ? axisHeight : 0))
+            let room = max(0, viewport - barHeight)
+            let layout = PlotLayout(split: split, single: periods.count == 1, wide: wide,
+                                    ascending: periods.count > 1 && periods[0] < periods[1])
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
@@ -68,10 +82,33 @@ struct DiagramPlots: View {
                             }
                             footer
                         }
+                        .frame(minHeight: split && !measuring ? retainedHeight : 0, alignment: .top)
+                        .onGeometryChange(for: CGFloat.self) { metrics in
+                            max(0, -metrics.frame(in: .named("plotViewport")).minY)
+                        } action: { offset in
+                            scroll.offset = offset
+                            // A short tail must not force an upward jump on deletion.
+                            // Give the space back as soon as the user scrolls up.
+                            if retainedHeight > offset + viewport { retainedHeight = offset + viewport }
+                        }
                     }
+                    .coordinateSpace(name: "plotViewport")
                     // Restoring a row anchor would scroll the single-period controls out of view.
                     .scrollPosition(id: measuring ? .constant(nil) : (split ? $topPeriod : (wide ? .constant(nil) : $legendPeriod)), anchor: .top)
-                    .id(split ? periods : periods.map { -$0 })
+                    // A filter edit is a row diff, not a new scroll view.
+                    .id(layout)
+                    .task(id: periods) { await updateRows(viewport: viewport) }
+                    .onChange(of: layout) { _, _ in retainedHeight = 0 }
+                    .scrollDisabled(pinching)
+                    .simultaneousGesture(magnify(scale))
+                    .overlay(alignment: .topTrailing) {
+                        if pinching && canPinch {
+                            Text(diagramZoomLabel(zoom)).monospacedDigit().font(.caption.bold())
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(DiagramStyle.selected.opacity(0.94), in: Capsule())
+                                .padding(8).allowsHitTesting(false)
+                        }
+                    }
                     .onChange(of: replay) { _, _ in
                         // Only an explicit replay may scroll to an off-screen rule.
                         guard split, appearedRows.isDisjoint(with: traces.keys),
@@ -87,6 +124,13 @@ struct DiagramPlots: View {
             if !locked, let cursor, cursor < start || cursor > end { self.cursor = nil }
         }
         .onChange(of: locked) { _, _ in preview = nil }
+        .onChange(of: pinching) { _, active in
+            preview = nil
+            if !active {
+                pinchStart = nil
+                ignoreTouchUntil = .now.addingTimeInterval(0.12)
+            }
+        }
         .onChange(of: periods) { _, _ in cancelPick() }
         .onChange(of: integralBounds.map { $0.upperBound.timeIntervalSince($0.lowerBound) }) { _, _ in
             selection.follow()
@@ -105,6 +149,57 @@ struct DiagramPlots: View {
             try? Data().write(to: URL.documentsDirectory.appending(path: "area-ready"))
         }
         #endif
+    }
+
+    // One recognizer spans all the rows, so the fingers can be on different
+    // charts. Only time changes; neither plot height nor the Y scale changes.
+    private func magnify(_ scale: PlotScale) -> some Gesture {
+        MagnifyGesture(minimumScaleDelta: 0.012)
+            .updating($pinching) { _, active, _ in active = canPinch }
+            .onChanged { value in
+                guard canPinch, let pinch else { return }
+                if pinchStart == nil {
+                    let x = value.startAnchor.x * scale.width - scale.offset - scale.left
+                    let fraction = Double(min(1, max(0, x / scale.length)))
+                    pinchStart = (zoom, scale.start.addingTimeInterval(scale.duration * fraction), fraction)
+                }
+                guard let initial = pinchStart else { return }
+                pinch(initial.zoom * Double(value.magnification), initial.time, initial.fraction)
+            }
+            .onEnded { _ in pinchStart = nil }
+    }
+
+    private var visibleRows: [Int] {
+        guard periods.count > 1, previousRows.count > 1,
+              (periods[0] < periods[1]) == (previousRows[0] < previousRows[1]) else { return periods }
+        return previousRows
+    }
+
+    // Hold the old rows for the fade only. A new edit cancels the pending
+    // task; the persisted selection is always the latest user choice.
+    @MainActor private func updateRows(viewport: CGFloat) async {
+        let old = visibleRows
+        let removed = Set(old).subtracting(periods)
+        let slide = split && !reduceMotion && !appearedRows.isDisjoint(with: removed)
+        func successor(_ id: Int?) -> Int? {
+            guard let id, removed.contains(id), let index = old.firstIndex(of: id) else { return id }
+            // Prefer the following visible row, then the previous one at the end.
+            return old[index...].first(where: periods.contains) ?? old[..<index].last(where: periods.contains)
+        }
+        if slide {
+            withAnimation(.easeOut(duration: 0.12)) { fading = removed }
+            do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        if split, !removed.isEmpty, periods.count > 1, !Set(old).isDisjoint(with: periods) {
+            retainedHeight = scroll.offset + viewport
+        }
+        withAnimation(slide ? .easeInOut(duration: 0.22) : nil) {
+            if let topPeriod, removed.contains(topPeriod) { self.topPeriod = successor(topPeriod) }
+            if let legendPeriod, removed.contains(legendPeriod) { self.legendPeriod = successor(legendPeriod) }
+            previousRows = periods
+            fading = []
+        }
     }
 
     private func cancelPick() {
@@ -171,7 +266,7 @@ struct DiagramPlots: View {
                 : min(196, max(128, scale.width * 0.265))
         }
         return LazyVStack(spacing: 0) {
-            ForEach(periods, id: \.self) { minutes in
+            ForEach(visibleRows, id: \.self) { minutes in
                 Group {
                     if scale.wide {
                         HStack(spacing: 4) {
@@ -186,9 +281,12 @@ struct DiagramPlots: View {
                     }
                 }
                 .padding(.horizontal, scale.wide ? 9 : 10)
-                .background((periods.firstIndex(of: minutes) ?? 0).isMultiple(of: 2)
+                .background((visibleRows.firstIndex(of: minutes) ?? 0).isMultiple(of: 2)
                             ? DiagramStyle.panel : plotColor(0x101722))
                 .overlay(alignment: .bottom) { plotDivider }
+                .opacity(fading.contains(minutes) ? 0 : 1)
+                .allowsHitTesting(!fading.contains(minutes))
+                .transition(.identity)
                 .id(minutes)
                 .onAppear { appearedRows.insert(minutes) }
                 .onDisappear { appearedRows.remove(minutes) }
@@ -318,11 +416,12 @@ struct DiagramPlots: View {
         .overlay {
             if !locked || (measuring && picking) {
                 PlotGestures(tap: { x in
+                    guard acceptsTouch else { return }
                     let time = scale.minute(at: x)
                     if measuring && picking { pick(time); return }
                     cursor = time == cursor ? nil : time
                 }, drag: { x, delta in
-                    guard !measuring || !picking else { return }
+                    guard acceptsTouch, !measuring || !picking else { return }
                     if zoom > 1 {
                         cursor = nil
                         pan(-Double(delta / scale.length) * scale.duration)
@@ -335,6 +434,7 @@ struct DiagramPlots: View {
         .overlay {
             if measuring && !picking {
                 IntegralHandles(scale: scale, selection: $selection)
+                    .allowsHitTesting(!pinching)
             }
         }
     }
@@ -363,6 +463,15 @@ struct DiagramPlots: View {
             .accessibilityLabel(locked ? "解锁时间轴" : "锁定时间轴")
         }.overlay(alignment: .top) { plotDivider }
     }
+}
+
+private struct PlotLayout: Hashable {
+    let split, single, wide, ascending: Bool
+}
+
+// Tracking every pixel in @State would invalidate every plot while scrolling.
+private final class PlotScrollMetrics {
+    var offset: CGFloat = 0
 }
 
 private func plotColor(_ rgb: Int) -> Color {

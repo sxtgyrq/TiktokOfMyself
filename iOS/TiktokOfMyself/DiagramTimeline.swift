@@ -128,8 +128,16 @@ struct DiagramTimeline {
         let fraction = cursor.map { min(1, max(0, $0.timeIntervalSince(visibleStart) / span)) }
             ?? (following ? 1 : 0.5)
         let anchor = cursor ?? visibleStart.addingTimeInterval(fraction * span)
-        zoom = min(24, max(1, value.rounded()))
-        move(to: anchor.addingTimeInterval((1 - fraction) * span))
+        scale(to: value.rounded(), anchor: anchor, fraction: fraction)
+    }
+
+    // The gesture supplies the original instant under the two fingers, even
+    // when a live snapshot is received before they lift. Keep sub-step zoom.
+    mutating func scale(to value: Double, anchor: Date, fraction: Double) {
+        guard !locked, value.isFinite, fraction.isFinite else { return }
+        zoom = min(24, max(1, value))
+        move(to: anchor.addingTimeInterval((1 - min(1, max(0, fraction))) * span))
+        if let cursor, cursor < visibleStart || cursor > visibleEnd { self.cursor = nil }
     }
 
     private mutating func move(to time: Date) {

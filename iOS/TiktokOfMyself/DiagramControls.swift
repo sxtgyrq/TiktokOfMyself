@@ -287,16 +287,19 @@ struct DiagramControls: View {
             step(1)
             Button { timeline.scale(to: 1) } label: {
                 HStack(spacing: 3) {
-                    Text("\(Int(timeline.zoom))×").monospacedDigit()
+                    Text(diagramZoomLabel(timeline.zoom)).monospacedDigit()
                     Image(systemName: "arrow.counterclockwise").font(.system(size: 10))
-                }.frame(width: 42, height: buttonHeight)
+                }.frame(width: 52, height: buttonHeight)
             }.accessibilityLabel("复位横向缩放")
         }.foregroundStyle(DiagramStyle.blue).disabled(disabled).opacity(timeline.locked ? 0.5 : 1)
     }
 
     private func step(_ delta: Double) -> some View {
         let limited = delta > 0 ? timeline.zoom == 24 : timeline.zoom == 1
-        return Button { timeline.scale(to: timeline.zoom + delta) } label: {
+        return Button {
+            let whole = delta > 0 ? floor(timeline.zoom) : ceil(timeline.zoom)
+            timeline.scale(to: whole + delta)
+        } label: {
             Image(systemName: delta > 0 ? "plus" : "minus")
                 .frame(width: wide ? 29 : 32, height: buttonHeight).diagramBorder()
         }.disabled(limited).opacity(limited ? 0.35 : 1)
@@ -314,6 +317,11 @@ struct DiagramControls: View {
                 .disabled(timeline.following && timeline.cursor == nil).foregroundStyle(DiagramStyle.blue)
         }.disabled(disabled).opacity(timeline.locked ? 0.5 : 1)
     }
+}
+
+func diagramZoomLabel(_ zoom: Double) -> String {
+    let rounded = (zoom * 10).rounded() / 10
+    return (rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%.1f", rounded)) + "×"
 }
 
 extension View {

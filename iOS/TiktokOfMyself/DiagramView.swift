@@ -218,6 +218,9 @@ struct DiagramView: View {
         if old == nil, let current = active {
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--test-btc-focused") { focusRule(current) }
+            if args.contains("--test-btc-gestures"), api.base == DiagramAPI.simulatorFixture.base {
+                Task { await checkFilteredPlotPosition() }
+            }
             if args.contains("--test-btc-area"), api.base == DiagramAPI.simulatorFixture.base {
                 restoreView()
                 if timeline.locked { timeline.toggleLock() }
@@ -250,6 +253,32 @@ struct DiagramView: View {
     }
 
     #if targetEnvironment(simulator)
+    // Exercise the live chart and its real vertical ScrollView while snapshots keep arriving.
+    @MainActor private func checkFilteredPlotPosition() async {
+        restoreView()
+        if timeline.locked { timeline.toggleLock() }
+        timeline.cursor = nil
+        filters = DiagramFilters()
+        filters.selected = [60, 40, 30, 29, 20, 15, 12, 8, 5, 2, 1]
+        showTrace = false
+        folded = true
+        topPeriod = nil
+        let middle = timeline.start.addingTimeInterval(timeline.duration / 2)
+        timeline.scale(to: 2.5, anchor: middle, fraction: 0.5)
+        do {
+            try await Task.sleep(for: .seconds(1))
+            topPeriod = 30
+            try await Task.sleep(for: .seconds(1))
+            guard topPeriod == 30 else { return }
+            let viewport = timeline.viewport
+            filters.toggle(30)
+            try await Task.sleep(for: .seconds(1))
+            guard topPeriod == 29, !filters.selected.contains(30), timeline.zoom == 2.5,
+                  timeline.viewport == viewport else { return }
+            try Data().write(to: URL.documentsDirectory.appending(path: "gestures-ready"))
+        } catch { return }
+    }
+
     // Two separate simulator launches. Only the first alters the view. Persistence
     // uses exactly the same change handlers as a normal interaction.
     private func checkRelaunch(saving: Bool) {
@@ -381,7 +410,11 @@ struct DiagramView: View {
                      traces: traces, replay: replay, footer: DiagramFooter(data: timeline.latest,
                          offline: problem != nil, locked: timeline.locked, cursor: $timeline.cursor),
                      integralBounds: timeline.start...timeline.end,
-                     breakout: active?.isBreakout == true && !traces.isEmpty ? active : nil)
+                     breakout: active?.isBreakout == true && !traces.isEmpty ? active : nil,
+                     pinch: { value, anchor, fraction in
+                         guard requestedHours == nil else { return }
+                         timeline.scale(to: value, anchor: anchor, fraction: fraction)
+                     })
             .id(focusGeneration)
     }
 
@@ -532,7 +565,7 @@ struct DiagramFooter: View {
                     Text("\(m) 分钟 · \(data.errors[m] ?? "")").foregroundStyle(DiagramStyle.short)
                 }
                 Text("北京时间 UTC+8 · K 线完结时间 · 缺失时段留空")
-                Text("轻点周期名称单独查看 · 用 ＋ / − 缩放 · 放大后左右滑动")
+                Text("轻点周期名称单独查看 · 双指横向缩放 · 放大后左右滑动")
             }.font(.system(size: 11)).foregroundStyle(DiagramStyle.muted)
                 .padding(.horizontal, 10).padding(.bottom, 12)
         }

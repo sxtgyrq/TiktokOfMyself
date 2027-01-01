@@ -126,7 +126,7 @@ jobs:
           grep -q 'Served alert rules' "$log"
           xcrun simctl spawn "$device" launchctl list | grep com.sxtgyrq.TiktokOfMyself
           container=$(xcrun simctl get_app_container "$device" com.sxtgyrq.TiktokOfMyself data)
-          for screen in focused alerts editor preview match save restored area breakout breakoutMatch; do
+          for screen in focused alerts editor preview match save restored area breakout breakoutMatch gestures; do
             xcrun simctl launch --terminate-running-process "$device" com.sxtgyrq.TiktokOfMyself --test-btc-diagram "--test-btc-$screen"
             if [[ "$screen" != focused ]]; then
               for i in {1..60}; do
@@ -179,6 +179,7 @@ jobs:
             area.png
             breakout.png
             breakoutMatch.png
+            gestures.png
             reuse.png
             toggle.png
           retention-days: 14
